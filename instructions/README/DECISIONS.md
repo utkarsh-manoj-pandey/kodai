@@ -1,0 +1,68 @@
+# DECISIONS — Architecture Decision Records (ADRs)
+
+> Format: **ADR-NNN: Title** — Status (Accepted/Superseded) — Date. Context → Decision → Consequences. Add new ADRs at the bottom; never rewrite history (supersede instead).
+
+---
+
+## ADR-001: Rust core, Python optional and out-of-process — Accepted
+**Context.** Low RAM, single binary, cross-platform packaging; embedded Python adds tens of MB and Windows packaging pain.
+**Decision.** Core in Rust. Python only for plugins, eval harness, experiments, via MCP/JSON-RPC over stdio, never required.
+**Consequences.** Smaller/faster core; two ecosystems to document; plugin boundary needs sandboxing (M06/M11).
+
+## ADR-002: Local inference via managed sidecar engine (llama.cpp first) — Accepted
+**Context.** Writing an inference engine is out of scope; need multi-backend GPU support, crash isolation, clean unload.
+**Decision.** Run llama.cpp (server) as a child process managed by `kodai-engine`; pin version; prebuilt assets verified by SHA-256; embedded mode may come later behind a feature flag.
+**Consequences.** Process-level isolation and hot failover; need `EngineFlags` adapter and version pinning; IPC over loopback with per-launch API key.
+
+## ADR-003: Vulkan as universal GPU fallback; native backends preferred when faster — Accepted
+**Context.** "Any GPU" requires a vendor-neutral path.
+**Decision.** Backend ranking by measured speed (`kodai tune`), default preference native (CUDA/Metal/HIP/SYCL) → Vulkan → CPU; CPU always available.
+**Consequences.** Need per-machine benchmarks and driver fingerprinting; honest UI labeling.
+
+## ADR-004: MIT license — Accepted
+**Context.** Open-source on GitHub, permissive.
+**Decision.** MIT for Kodai code. Third-party components keep their licenses (`THIRD_PARTY_LICENSES.md`). Model weights and doc packs are never bundled without license check.
+
+## ADR-005: SQLite for index and state — Accepted
+**Context.** Low-RAM structured storage with FTS and mmap.
+**Decision.** `rusqlite` with bundled SQLite (FTS5), WAL mode, mmap, small caches.
+**Consequences.** Binary size increase (bundled SQLite) is accepted; vector search is optional/off by default.
+
+## ADR-006: No telemetry — Accepted
+**Decision.** Kodai makes no analytics/crash-report network calls. Only user-configured providers, user-initiated downloads, and (opt-in) update checks.
+
+## ADR-007: Argv-based process spawning, never shell strings from untrusted parts — Accepted
+**Decision.** Internal tools spawn processes via argv. When the *agent* requests a shell command string, it is parsed structurally (M02) and executed under the sandbox; unparseable → ask.
+
+## ADR-008: Safety enforced in code/OS, not prompts — Accepted
+**Decision.** Permissions, budgets, path confinement, taint tracking, and sandboxing are runtime-enforced. Prompts only *describe* rules.
+
+## ADR-009: Git via CLI (argv) first, library later if justified — Accepted (revisit in M01)
+**Context.** `gix`/`git2` add size and build complexity; git CLI is ubiquitous among developers.
+**Decision.** Use the `git` CLI for checkpoints/diffs in M01; degrade to a content-addressed snapshot store when git is absent.
+**Consequences.** Requires `git` on PATH for git features; doctor probe reports.
+
+## ADR-010: Hash-chained append-only audit log — Accepted
+**Decision.** `hash = blake3(prev_hash || canonical_json(event))`; `kodai audit verify` detects tampering/truncation.
+
+## ADR-011: Project config can only tighten safety settings — Accepted
+**Decision.** Safety floor from global config; project-level (repo) config may add restrictions, not remove them, without explicit user approval.
+
+## ADR-012: Honest capability reporting for sandbox and GPU — Accepted
+**Decision.** `capability_report()` and `doctor` state exactly what is enforced/accelerated; UI never implies stronger guarantees than provided.
+
+## ADR-013: Strip Windows `\\?\` verbatim prefixes via `dunce` — Accepted — 2026-11-29
+**Context.** `std::fs::canonicalize` on Windows returns `\\?\` verbatim paths that break downstream tools and user-facing displays.
+**Decision.** Use `dunce::canonicalize` in `kodai_core::paths::Paths::canonicalize_clean` to normalize paths consistently across Windows, macOS, and Linux.
+**Consequences.** Minimal dependency (`dunce` 1.0, MIT/Apache-2.0); clean path display and comparison on all Tier-1 OSes.
+
+---
+
+## Template
+```
+## ADR-NNN: <Title> — <Status>
+**Context.** …
+**Decision.** …
+**Consequences.** …
+**Alternatives considered.** …
+```

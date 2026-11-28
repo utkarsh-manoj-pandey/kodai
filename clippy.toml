@@ -1,0 +1,9 @@
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "directories::ProjectDirs::from", reason = "Use kodai_core::paths::Paths instead of direct directory lookups" },
+    { path = "directories::ProjectDirs::from_path", reason = "Use kodai_core::paths::Paths instead of direct directory lookups" },
+    { path = "directories::BaseDirs::new", reason = "Use kodai_core::paths::Paths instead of direct directory lookups" },
+    { path = "directories::UserDirs::new", reason = "Use kodai_core::paths::Paths instead of direct directory lookups" },
+]

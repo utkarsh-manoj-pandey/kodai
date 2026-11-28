@@ -1,0 +1,24 @@
+name: Original feature proposal
+description: Propose a new differentiating feature
+labels: [original-proposal]
+body:
+  - type: dropdown
+    id: pillar
+    attributes: {label: Motto pillar served, options: [LOW RAM, CROSS-PLATFORM, ANY GPU, Safety]}
+    validations: {required: true}
+  - type: textarea
+    id: problem
+    attributes: {label: Problem}
+    validations: {required: true}
+  - type: textarea
+    id: design
+    attributes: {label: Design sketch}
+  - type: input
+    id: ram
+    attributes: {label: Estimated RAM cost}
+  - type: textarea
+    id: platforms
+    attributes: {label: Cross-platform notes}
+  - type: textarea
+    id: accept
+    attributes: {label: Acceptance test idea}

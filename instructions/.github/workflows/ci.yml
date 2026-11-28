@@ -1,0 +1,55 @@
+# Copy to .github/workflows/ci.yml  (verify action versions and runner labels against current GitHub docs)
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Add an Intel macOS runner and Windows ARM if available (check GitHub docs for current labels).
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets
+      - run: cargo build --release -p kodai-cli
+      - name: Binary size
+        shell: bash
+        run: ls -l target/release/kodai* | head
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kodai-${{ matrix.os }}
+          path: |
+            target/release/kodai
+            target/release/kodai.exe
+          if-no-files-found: ignore
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # From M05 onward, add a job running the memory regression scenario and failing on thresholds.

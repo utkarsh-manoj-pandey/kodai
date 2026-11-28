@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.kodai/
+kodai-data/
+*.gguf
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,27 +1,12 @@
-# Rust
-/target/
-Cargo.lock
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.pytest_cache/
-.coverage
-htmlcov/
-*.egg-info/
-dist/
-build/
-
-# IDE / System
-.vscode/
-.idea/
+/target
+**/*.rs.bk
+.kodai/
+kodai-data/
+*.gguf
+.env
+.env.*
+!.env.example
 .DS_Store
-*.swp
-*.swo
-
-# Kodai database runtime
-*.db-journal
-*.db-wal
-*.db-shm
+Thumbs.db
+.idea/
+.vscode/

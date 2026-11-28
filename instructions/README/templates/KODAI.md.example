@@ -1,0 +1,19 @@
+# KODAI.md (project instructions example)
+
+## Build & test
+- Build: `cargo build`
+- Test: `cargo test`
+- Lint: `cargo clippy --all-targets -- -D warnings`
+
+## Style
+- Follow rustfmt defaults. No `unwrap()` in non-test code.
+
+## Architecture notes
+- `crates/core` holds the domain logic; `crates/cli` is a thin binary.
+
+## Never do
+- Never edit files under `generated/`.
+- Never add dependencies without asking.
+
+## Verification preference
+- Run `cargo check -p <crate>` after each edit; run tests before finishing.

@@ -1,0 +1,79 @@
+# PROGRESS — Living tracker (the AI builder MUST keep this updated)
+
+> Update after every milestone and whenever something is learned. Be honest: mark what was **not** tested. Dates in ISO format.
+
+**Current milestone:** M01 (ready to start; M00 DONE with gaps)
+**Build mode:** AUTONOMOUS-BUILD (default; human may change)
+**Last updated:** 2026-11-29
+
+## Status legend
+`TODO` · `IN PROGRESS` · `DONE` · `DONE (with gaps)` · `NEEDS HUMAN TEST` · `BLOCKED` · `DEFERRED`
+
+## Milestones
+| ID | Title | Status | Date | Notes / gaps |
+|---|---|---|---|---|
+| M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
+| M01 | Provider layer + minimal agent loop | TODO | | |
+| M02 | Safety core v1 | TODO | | |
+| M03 | Local inference (managed engine) | TODO | | |
+| M04 | Small-model quality | TODO | | |
+| M05 | RAM Governor + Hibernate + memory CI | TODO | | |
+| M06 | OS sandbox | TODO | | |
+| M07 | UX / TUI / Blast-Radius / X-ray | TODO | | |
+| M08 | Shadow Workspace + Run Contract | TODO | | |
+| M09 | Routing / escalation / privacy | TODO | | |
+| M10 | GPU Mesh + Model Exam | TODO | | |
+| M11 | Ecosystem (MCP, LSP, plugins, lessons, docs) | TODO | | |
+| M12 | Polish + 1.0 | TODO | | |
+| M13 | Wave 2 Originals | TODO | | |
+
+## Originals tracker
+| ID | Name | Target milestone | Status |
+|---|---|---|---|
+| K1 | RAM Governor | M05 | TODO |
+| K2 | Model Exam | M10 | TODO |
+| K3 | Scaffold Dial | M04 / M10 | TODO |
+| K4 | Structural Edit Compiler | M04 | TODO |
+| K5 | Egress Ledger / Context Diet / Secret Tokenization | M09 | TODO |
+| K6 | Escalation Briefs | M09 | TODO |
+| K7 | Shadow Workspace | M08 | TODO |
+| K8 | Flight Recorder | M12 | TODO |
+| K9 | Hibernate (KV snapshots, idle unload) | M05 | TODO |
+| K10 | Universal GPU Mesh | M03 / M10 | TODO |
+| K11 | Blast-Radius Preview | M07 / M08 | TODO |
+| K12 | Lesson Ledger | M11 | TODO |
+| K13 | Run Contract | M08 | TODO |
+| K14 | Offline Docs Pack | M11 | TODO |
+| K15 | Power / thermal / battery | M12 | TODO |
+| K16 | Portable Mode | M12 | TODO |
+| K17 | Tiered verification | M04 | TODO |
+| K18 | Token X-ray | M07 | TODO |
+| K19 | `kodai doctor` | M00+ | IN PROGRESS |
+| K21 | Resource Arbiter | M13 | TODO |
+| K22 | Trust Ladder | M13 | TODO |
+| K23 | Scope Guard | M08 / M13 | TODO |
+| K24 | LAN Mesh | M13 | TODO |
+| K25 | Draft Pairing | M13 | TODO |
+| K26 | Honeytokens & canaries | M13 | TODO |
+
+## Measured numbers (fill in; never guess)
+| Date | Commit | Idle RSS | Active RSS | Binary size | Cold start | Notes |
+|---|---|---|---|---|---|---|
+| 2026-11-29 | 991d517 | — | — | 1.5 MiB | — | M00 release build (`target/release/kodai`, Linux x86_64) |
+
+## Verified hardware (summary; details in `docs/MANUAL_TESTS.md` and GPU matrix)
+| GPU / CPU | OS | Backend | Status |
+|---|---|---|---|
+| | | | |
+
+## Plans (one per milestone, written before coding)
+### Plan for M00
+- **Files:** Workspace `Cargo.toml`, `clippy.toml`, `rustfmt.toml`, 19 crates under `crates/`, `kodai-core` (`paths`, `config`, `logging`), `kodai-cli` (`doctor`, `config`, `--version`), `.github/workflows/ci.yml`, `docs/ARCHITECTURE.md`, `docs/UNSAFE_REGISTRY.md`.
+- **Tests:** `kodai --version` integration test, config precedence & safety-floor tests, `Paths` temp/env/portable tests, `doctor --json` parse test, log rotation cap test.
+- **Risks:** Cross-platform CI not yet run on GitHub Actions until pushed; Windows `\\?\` canonicalization mitigated via `dunce`.
+
+## Known gaps / tech debt
+_(List anything deferred with a reason and a target milestone.)_
+
+## NEEDS HUMAN TEST list
+_(Item → procedure ID in `docs/MANUAL_TESTS.md`.)_

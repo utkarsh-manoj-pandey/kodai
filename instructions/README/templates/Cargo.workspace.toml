@@ -1,0 +1,30 @@
+# Copy to the repo root as Cargo.toml (adjust members/versions as crates are added)
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/<owner>/kodai"
+rust-version = "1.80"   # set to the actual MSRV you verify in CI
+
+[workspace.lints.rust]
+unsafe_code = "forbid"   # crates needing unsafe override locally with an approved allow + SAFETY comments
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = 1
