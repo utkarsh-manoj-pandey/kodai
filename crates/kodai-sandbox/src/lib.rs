@@ -1,11 +1,5 @@
-//! OS-level sandboxing (Linux, macOS, Windows, container).
+//! OS-level sandboxing and process-tree isolation (`M02` process tree, `M06` full sandbox).
 
-#![deny(unsafe_code)]
+pub mod process_tree;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_compiles() {
-        // Placeholder test for M00 workspace verification.
-    }
-}
+pub use process_tree::{spawn_in_process_tree, ManagedChild};

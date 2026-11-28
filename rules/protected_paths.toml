@@ -1,0 +1,110 @@
+# Data-driven protected path rules for Kodai (`kodai-safety::paths`).
+# Deny wins over allow. Patterns are matched case-insensitively on Windows/macOS
+# and with Unicode normalization.
+
+[protected]
+# Workspace-relative or basename patterns denied by default for writes/deletes
+# (and reads where noted as secret).
+write_deny_globs = [
+  "**/.git/**",
+  "**/.git",
+  "**/.kodai/**",
+  "**/.kodai",
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/*.p12",
+  "**/*.pfx",
+  "**/id_rsa",
+  "**/id_rsa.*",
+  "**/id_ed25519",
+  "**/id_ed25519.*",
+  "**/id_ecdsa",
+  "**/id_ecdsa.*",
+  "**/.bashrc",
+  "**/.bash_profile",
+  "**/.zshrc",
+  "**/.zprofile",
+  "**/.profile",
+]
+
+read_deny_globs = [
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/*.p12",
+  "**/*.pfx",
+  "**/id_rsa",
+  "**/id_rsa.*",
+  "**/id_ed25519",
+  "**/id_ed25519.*",
+  "**/id_ecdsa",
+  "**/id_ecdsa.*",
+]
+
+[os.unix]
+system_prefixes = [
+  "/etc",
+  "/sys",
+  "/proc",
+  "/dev",
+  "/boot",
+  "/sbin",
+  "/usr/sbin",
+]
+home_relative_deny = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".config/gcloud",
+  ".config/gh",
+  ".config/op",
+  ".kube",
+  ".docker/config.json",
+  ".netrc",
+  ".bashrc",
+  ".bash_profile",
+  ".zshrc",
+  ".zprofile",
+  ".profile",
+]
+
+[os.windows]
+system_prefixes = [
+  "C:\\Windows",
+  "C:\\Program Files",
+  "C:\\Program Files (x86)",
+  "C:\\ProgramData",
+]
+home_relative_deny = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  "AppData\\Roaming\\Microsoft\\Credentials",
+  "AppData\\Local\\Microsoft\\Credentials",
+  ".kube",
+  ".docker\\config.json",
+]
+
+[os.macos]
+system_prefixes = [
+  "/etc",
+  "/System",
+  "/Library/Keychains",
+  "/private/etc",
+  "/private/var/db",
+]
+home_relative_deny = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  "Library/Keychains",
+  "Library/Application Support/Google/Chrome",
+  ".kube",
+  ".docker/config.json",
+  ".zshrc",
+  ".zprofile",
+  ".bash_profile",
+]

@@ -93,11 +93,10 @@ impl Drop for LoggingGuard {
     }
 }
 
-/// Stub secret-redaction helper in the logging pipeline (expanded in M02/M09).
+/// Secret-redaction helper in the logging pipeline (backed by `kodai-safety::redact_secrets`).
 #[must_use]
 pub fn redact_secrets(input: &str) -> String {
-    // M00 stub: pass-through; M02/M09 replaces matched secret tokens with `[REDACTED]`.
-    input.to_string()
+    kodai_safety::redact_secrets(input)
 }
 
 /// Thread-safe, size-capped rotating file writer.

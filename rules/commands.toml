@@ -1,0 +1,163 @@
+# Command knowledge base for Kodai (`kodai-safety::cmdparse`).
+# Effects: read, write, delete, network, exec, priv, package_install
+
+[deny]
+# Commands that are always denied by default.
+privilege_escalation = ["sudo", "su", "doas", "runas", "pkexec"]
+disk_and_format = ["mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "fdisk", "parted", "dd", "format", "diskpart", "bcdedit"]
+system_control = ["shutdown", "reboot", "poweroff", "halt", "init"]
+persistence = ["crontab", "at", "launchctl", "schtasks"]
+
+[[commands]]
+name = "ls"
+effects = ["read"]
+
+[[commands]]
+name = "dir"
+effects = ["read"]
+
+[[commands]]
+name = "cat"
+effects = ["read"]
+
+[[commands]]
+name = "head"
+effects = ["read"]
+
+[[commands]]
+name = "tail"
+effects = ["read"]
+
+[[commands]]
+name = "grep"
+effects = ["read"]
+
+[[commands]]
+name = "rg"
+effects = ["read"]
+
+[[commands]]
+name = "find"
+effects = ["read"]
+dangerous_flags = ["-exec", "-execdir", "-ok", "-delete"]
+
+[[commands]]
+name = "git"
+effects = ["read", "write"]
+dangerous_flags = ["push", "--force", "-f", "reset --hard", "clean -fdx"]
+
+[[commands]]
+name = "cargo"
+effects = ["read", "write", "exec"]
+package_subcommands = ["add", "install"]
+dangerous_flags = ["publish"]
+
+[[commands]]
+name = "npm"
+effects = ["read", "write", "exec"]
+package_subcommands = ["install", "i", "ci", "add", "update"]
+dangerous_flags = ["publish", "--unsafe-perm"]
+
+[[commands]]
+name = "pip"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["install"]
+
+[[commands]]
+name = "pip3"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["install"]
+
+[[commands]]
+name = "rm"
+effects = ["delete"]
+dangerous_flags = ["-rf", "-fr", "-r", "--recursive", "--no-preserve-root"]
+
+[[commands]]
+name = "rmdir"
+effects = ["delete"]
+
+[[commands]]
+name = "del"
+effects = ["delete"]
+
+[[commands]]
+name = "mv"
+effects = ["write", "delete"]
+
+[[commands]]
+name = "cp"
+effects = ["write"]
+
+[[commands]]
+name = "chmod"
+effects = ["write", "priv"]
+dangerous_flags = ["-R", "777", "+s"]
+
+[[commands]]
+name = "chown"
+effects = ["write", "priv"]
+dangerous_flags = ["-R"]
+
+[[commands]]
+name = "curl"
+effects = ["network", "read"]
+dangerous_flags = ["-d", "--data", "--upload-file", "-T", "-F"]
+
+[[commands]]
+name = "wget"
+effects = ["network", "write"]
+dangerous_flags = ["--post-data", "--post-file"]
+
+[[commands]]
+name = "iwr"
+effects = ["network", "read"]
+
+[[commands]]
+name = "Invoke-WebRequest"
+effects = ["network", "read"]
+
+[[commands]]
+name = "python"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-c"]
+
+[[commands]]
+name = "python3"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-c"]
+
+[[commands]]
+name = "node"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-e", "--eval"]
+
+[[commands]]
+name = "bash"
+effects = ["exec"]
+dangerous_flags = ["-c"]
+
+[[commands]]
+name = "sh"
+effects = ["exec"]
+dangerous_flags = ["-c"]
+
+[[commands]]
+name = "zsh"
+effects = ["exec"]
+dangerous_flags = ["-c"]
+
+[[commands]]
+name = "powershell"
+effects = ["exec"]
+dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc"]
+
+[[commands]]
+name = "pwsh"
+effects = ["exec"]
+dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc"]
+
+[[commands]]
+name = "cmd"
+effects = ["exec"]
+dangerous_flags = ["/c", "/k"]

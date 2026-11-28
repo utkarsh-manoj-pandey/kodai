@@ -2,7 +2,7 @@
 
 > Update after every milestone and whenever something is learned. Be honest: mark what was **not** tested. Dates in ISO format.
 
-**Current milestone:** M02 (ready to start; M01 DONE with gaps)
+**Current milestone:** M03 (ready to start; M02 DONE with gaps)
 **Build mode:** AUTONOMOUS-BUILD (default; human may change)
 **Last updated:** 2026-11-29
 
@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
 | M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
-| M02 | Safety core v1 | TODO | | |
+| M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse 300+/10k fuzz-smoke/audit/process-tree) passes; Windows Job Objects/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
 | M03 | Local inference (managed engine) | TODO | | |
 | M04 | Small-model quality | TODO | | |
 | M05 | RAM Governor + Hibernate + memory CI | TODO | | |
@@ -67,6 +67,11 @@
 | | | | |
 
 ## Plans (one per milestone, written before coding)
+### Plan for M02
+- **Files:** `Cargo.toml` (add `globset`, `libc` / `windows-sys` for process-tree), `rules/protected_paths.toml`, `rules/commands.toml`, `kodai-safety` (`paths`, `permissions`, `cmdparse`, `limits`, `redact`, `lib`), `kodai-sandbox` (`process_tree` for Unix `killpg` / Windows Job Objects), `kodai-ledger` (`audit`), `kodai-tools`, `kodai-core` (`agent`, `logging`), `kodai-cli` (`audit show/verify`, `stop`), `docs/sandbox-matrix.md`, `docs/UNSAFE_REGISTRY.md`, `fuzz/` targets.
+- **Tests:** Path adversarial suite (symlinks, `..`, NUL, schemes, ADS, reserved names, trailing dots/spaces, case/Unicode, TOCTOU race), deterministic property tests for `resolve()`, 300+ command parser cases (bash/PowerShell/cmd) + 10k-input fuzz-smoke test, permission engine precedence/deny-wins/taint tests, audit tamper detection (bit-flip, line-delete, truncation), process-tree kill-switch test.
+- **Risks:** Windows-specific APIs (Job Objects, junctions, ADS) cannot be executed on Linux host; mitigated with `#[cfg]` compilation checks, unit tests for Windows path syntax parsing, and manual test procedures in `docs/MANUAL_TESTS.md`.
+
 ### Plan for M01
 - **Files:** `Cargo.toml` (M01 deps), `kodai-providers` (`types`, `sse`, `openai_compat`, `lib`), `kodai-testutil` (`MockProvider`), `kodai-tools` (`list_dir`, `read_file`, `search`, `edit`, `write_file`, `finish`), `kodai-shadow` (`checkpoint` git CLI + fallback snapshot store), `kodai-core` (`prompt`, `session`, `agent`), `kodai-cli` (`run`, `undo`, `session`, `doctor --providers`), `docs/MANUAL_TESTS.md`.
 - **Tests:** SSE parser tests, `TcpListener` mock HTTP server tests (retry/backoff/429/cancel), `MockProvider` agent loop tests (happy path, repair, step limit, denial, cancel), edit tool whitespace/CRLF/error tests, git/non-git checkpoint & undo tests.
@@ -83,3 +88,5 @@ _(List anything deferred with a reason and a target milestone.)_
 ## NEEDS HUMAN TEST list
 - Live Ollama / LM Studio / llama.cpp server run (`M01-LIVE-01`) → `docs/MANUAL_TESTS.md`
 - Live Cloud OpenAI-compatible API run (`M01-LIVE-02`) → `docs/MANUAL_TESTS.md`
+- Windows Job Object, junctions, ADS, and 8.3 short names (`M02-WIN-01`) → `docs/MANUAL_TESTS.md`
+- 60-second `cargo-fuzz` run on `cmdparse_fuzz` & `paths_fuzz` (`M02-FUZZ-01`) → `docs/MANUAL_TESTS.md`

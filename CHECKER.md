@@ -5,10 +5,10 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-11-28 20:02 UTC
-- **Git Branch / Commit:** `main` @ `b1faded` (uncommitted changes: 31)
-- **Current Milestone:** M02 (ready to start; M01 DONE with gaps)
-- **Milestones Completed:** 2 / 14
+- **Last Checked:** 2026-11-28 20:16 UTC
+- **Git Branch / Commit:** `main` @ `8ee6dbd` (uncommitted changes: 30)
+- **Current Milestone:** M03 (ready to start; M02 DONE with gaps)
+- **Milestones Completed:** 3 / 14
 - **Kodai Originals Completed:** 0 / 25
 
 ---
@@ -19,7 +19,7 @@
 |---|---|---|---|
 | Root repo files & CI workflow | `22_repo_layout.md` | **PASS** | All 13/13 root repo files present |
 | All 19 workspace crates present | `22_repo_layout.md` | **PASS** | All 19/19 crates present |
-| `#![forbid(unsafe_code)]` policy | `21_ai_builder_rules.md` | **PASS** | Verified across 19 crate(s) |
+| `#![forbid(unsafe_code)]` policy | `21_ai_builder_rules.md` | **PENDING / FAIL** | 1 violation(s): kodai-sandbox: missing #![deny(unsafe_code)] |
 | No `.unwrap()` in non-test code | `21_ai_builder_rules.md` | **PASS** | 0 .unwrap() calls in non-test code |
 | No `dirs::`/`directories::` outside `Paths` | `M00_workspace_and_ci.md` | **PASS** | No direct directories::/dirs:: usage outside kodai-core/src/paths.rs |
 | MIT License & No Telemetry | `00_START_HERE.md §1` | **PASS** | MIT LICENSE present; no telemetry code |
@@ -32,7 +32,7 @@
 |---|---|---|---|---|
 | M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
 | M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
-| M02 | Safety core v1 | TODO |  |  |
+| M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse 300+/10k fuzz-smoke/audit/process-tree) passes; Windows Job Objects/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
 | M03 | Local inference (managed engine) | TODO |  |  |
 | M04 | Small-model quality | TODO |  |  |
 | M05 | RAM Governor + Hibernate + memory CI | TODO |  |  |
@@ -83,6 +83,7 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-11-28 20:16 UTC | `8ee6dbd` | M03 (ready to start; M02 DONE with gaps) | NEW UPDATES |
 | 2026-11-28 20:02 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | NEW UPDATES |
 | 2026-11-28 20:01 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | Completed M01: provider layer, tools, checkpoints, agent loop, and CLI run/undo/session |
 | 2026-11-28 19:48 UTC | `6e7cc70` | M01 (ready to start; M00 DONE with gaps) | FIRST OFFICIAL BUILD |

@@ -6,8 +6,13 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use kodai_ledger::{AuditEventKind, AuditLog};
 use kodai_providers::{
     CompletionRequest, LlmProvider, Message, ProviderError, Role, StreamEvent, ToolCall,
+};
+use kodai_safety::{
+    decide, ActionRequest, AutonomyMode, Budget, BudgetUsage, Decision, LoopDetector, PolicyCtx,
+    SensitiveClass,
 };
 use kodai_shadow::CheckpointManager;
 use kodai_tools::{RiskClass, ToolContext, ToolRegistry};
@@ -144,12 +149,13 @@ pub enum AgentError {
     Cancelled,
 }
 
-/// M01 autonomous agent loop.
+/// M01/M02 autonomous agent loop with safety policy, budget, loop detector, and audit log.
 pub struct AgentLoop<'a> {
     provider: &'a dyn LlmProvider,
     tools: &'a ToolRegistry,
     approval: &'a dyn ApprovalHandler,
     sessions: Option<&'a SessionStore>,
+    audit: Option<&'a AuditLog>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -166,7 +172,15 @@ impl<'a> AgentLoop<'a> {
             tools,
             approval,
             sessions,
+            audit: None,
         }
+    }
+
+    /// Attach a hash-chained [`AuditLog`] to record tool requests, decisions, and stops.
+    #[must_use]
+    pub fn with_audit_log(mut self, audit: &'a AuditLog) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// Run a task from scratch or resume from existing `prior_messages`.
@@ -206,8 +220,34 @@ impl<'a> AgentLoop<'a> {
         let mut repair_retries = 0_u32;
         let mut finished = false;
         let mut summary = String::new();
+        let budget = Budget {
+            max_steps: cfg.max_steps,
+            ..Budget::default()
+        };
+        let mut usage = BudgetUsage::default();
+        let mut loop_detector = LoopDetector::default();
+        let mut policy_ctx = PolicyCtx {
+            mode: match cfg.mode {
+                Mode::Plan => AutonomyMode::Plan,
+                Mode::Ask => AutonomyMode::Ask,
+                Mode::Auto => AutonomyMode::Auto,
+            },
+            ..PolicyCtx::default()
+        };
 
         while steps < cfg.max_steps {
+            if let Err(exceeded) = budget.check(&usage) {
+                if let Some(audit) = self.audit {
+                    let _ = audit.append(
+                        &session_id,
+                        AuditEventKind::BudgetStop {
+                            reason: exceeded.to_string(),
+                        },
+                    );
+                }
+                summary = exceeded.to_string();
+                break;
+            }
             if cfg.cancellation.is_cancelled() {
                 self.persist_session(
                     &session_id,
@@ -220,6 +260,7 @@ impl<'a> AgentLoop<'a> {
                 return Err(AgentError::Cancelled);
             }
             steps += 1;
+            usage.steps = steps;
 
             let req = CompletionRequest {
                 messages: messages.clone(),
@@ -349,32 +390,90 @@ impl<'a> AgentLoop<'a> {
                 repair_retries = 0;
 
                 let risk = tool.risk(&args_val);
-                if cfg.mode == Mode::Plan && risk != RiskClass::ReadOnly {
-                    messages.push(Message::tool_result(
-                        tc.id,
-                        "Denied: plan mode does not allow mutating tools.".to_string(),
-                    ));
-                    continue;
+                let action_req = ActionRequest {
+                    tool: tc.name.clone(),
+                    argv0: None,
+                    args: Vec::new(),
+                    path: args_val
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    is_mutating: risk != RiskClass::ReadOnly,
+                    sensitive: SensitiveClass::None,
+                };
+                policy_ctx.session_allowed_tools = always_allowed.clone();
+                if let Some(audit) = self.audit {
+                    let _ = audit.append(
+                        &session_id,
+                        AuditEventKind::ToolRequest {
+                            tool: tc.name.clone(),
+                            args_summary: tc.arguments_json.clone(),
+                        },
+                    );
                 }
 
-                if risk != RiskClass::ReadOnly
-                    && cfg.mode != Mode::Auto
-                    && !always_allowed.contains(&tc.name)
-                {
-                    let preview = tool.preview(&tool_ctx, &args_val);
-                    match self.approval.decide(&tc.name, risk, preview.as_deref()) {
-                        ApprovalDecision::AllowOnce => {}
-                        ApprovalDecision::AllowSession => {
-                            always_allowed.insert(tc.name.clone());
+                let policy_decision = decide(&action_req, &policy_ctx);
+                match policy_decision {
+                    Decision::Deny(reason) => {
+                        if let Some(audit) = self.audit {
+                            let _ = audit.append(
+                                &session_id,
+                                AuditEventKind::PolicyDenial {
+                                    target: tc.name.clone(),
+                                    reason: reason.clone(),
+                                },
+                            );
                         }
-                        ApprovalDecision::Deny => {
-                            messages.push(Message::tool_result(
-                                tc.id,
-                                format!("Denied by user: tool '{}' was not approved.", tc.name),
-                            ));
-                            continue;
+                        messages.push(Message::tool_result(tc.id, format!("Denied: {reason}")));
+                        continue;
+                    }
+                    Decision::Ask(reason) => {
+                        let preview = tool.preview(&tool_ctx, &args_val);
+                        match self.approval.decide(&tc.name, risk, preview.as_deref()) {
+                            ApprovalDecision::AllowOnce => {
+                                if let Some(audit) = self.audit {
+                                    let _ = audit.append(
+                                        &session_id,
+                                        AuditEventKind::Approval {
+                                            who: "user".to_string(),
+                                            what: tc.name.clone(),
+                                            rule: format!("once ({reason})"),
+                                        },
+                                    );
+                                }
+                            }
+                            ApprovalDecision::AllowSession => {
+                                always_allowed.insert(tc.name.clone());
+                                if let Some(audit) = self.audit {
+                                    let _ = audit.append(
+                                        &session_id,
+                                        AuditEventKind::Approval {
+                                            who: "user".to_string(),
+                                            what: tc.name.clone(),
+                                            rule: format!("session ({reason})"),
+                                        },
+                                    );
+                                }
+                            }
+                            ApprovalDecision::Deny => {
+                                if let Some(audit) = self.audit {
+                                    let _ = audit.append(
+                                        &session_id,
+                                        AuditEventKind::PolicyDenial {
+                                            target: tc.name.clone(),
+                                            reason: "denied by user".to_string(),
+                                        },
+                                    );
+                                }
+                                messages.push(Message::tool_result(
+                                    tc.id,
+                                    format!("Denied by user: tool '{}' was not approved.", tc.name),
+                                ));
+                                continue;
+                            }
                         }
                     }
+                    Decision::Allow => {}
                 }
 
                 // Create checkpoint before the first mutating tool executes
@@ -383,11 +482,41 @@ impl<'a> AgentLoop<'a> {
                     checkpoint_id = Some(cp.id);
                 }
 
+                let args_norm = tc.arguments_json.clone();
                 match tool.run(&tool_ctx, args_val).await {
                     Ok(out) => {
                         if out.is_finish {
                             summary = out.content.clone();
                             finished = true;
+                        }
+                        if let Some(audit) = self.audit {
+                            let _ = audit.append(
+                                &session_id,
+                                AuditEventKind::ToolResult {
+                                    tool: tc.name.clone(),
+                                    ok: true,
+                                    summary: format!("{} bytes", out.content.len()),
+                                },
+                            );
+                        }
+                        if let Some(loop_msg) = loop_detector.record(
+                            &tc.name,
+                            &args_norm,
+                            &out.content,
+                            action_req.path.as_deref(),
+                            None,
+                        ) {
+                            if let Some(audit) = self.audit {
+                                let _ = audit.append(
+                                    &session_id,
+                                    AuditEventKind::BudgetStop {
+                                        reason: loop_msg.clone(),
+                                    },
+                                );
+                            }
+                            summary = loop_msg;
+                            finished = true;
+                            break;
                         }
                         let wrapped = wrap_untrusted_data(
                             &format!("tool:{}", tc.name),
@@ -397,6 +526,16 @@ impl<'a> AgentLoop<'a> {
                         messages.push(Message::tool_result(tc.id, wrapped));
                     }
                     Err(err) => {
+                        if let Some(audit) = self.audit {
+                            let _ = audit.append(
+                                &session_id,
+                                AuditEventKind::ToolResult {
+                                    tool: tc.name.clone(),
+                                    ok: false,
+                                    summary: err.to_string(),
+                                },
+                            );
+                        }
                         messages.push(Message::tool_result(tc.id, format!("Tool error: {err}")));
                     }
                 }

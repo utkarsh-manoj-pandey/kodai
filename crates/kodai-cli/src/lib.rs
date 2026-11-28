@@ -14,7 +14,9 @@ use kodai_core::{
     Config, DenyAllHandler, EnvOverrides, LogConfig, LogFormat, Mode, PathEnvOverrides, PathOpts,
     Paths, SessionStore, TerminalApprovalHandler,
 };
+use kodai_ledger::{read_audit_records, verify_audit_dir, AuditLog};
 use kodai_providers::{CapabilityProfile, OpenAiCompatConfig, OpenAiCompatProvider};
+use kodai_safety::KillSwitch;
 use kodai_shadow::CheckpointManager;
 use kodai_tools::ToolRegistry;
 use tokio_util::sync::CancellationToken;
@@ -144,9 +146,37 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Inspect or verify the hash-chained audit log.
+    Audit {
+        /// Audit sub-action.
+        #[command(subcommand)]
+        action: AuditAction,
+    },
+    /// Stop a running Kodai instance in the current state directory.
+    Stop,
     /// Print version information.
     #[command(hide = true)]
     Version,
+}
+
+/// Subcommands under `kodai audit`.
+#[derive(Debug, Subcommand)]
+pub enum AuditAction {
+    /// Show recent audit log records.
+    Show {
+        /// Only show records at or after this Unix epoch timestamp (seconds).
+        #[arg(long)]
+        since: Option<u64>,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify hash-chain integrity across all audit log files.
+    Verify {
+        /// Output verification report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands under `kodai session`.
@@ -272,6 +302,20 @@ pub async fn run(cli: Cli) -> Result<i32> {
         Some(Command::Config { action }) => {
             run_config_action(action, &paths, workspace.as_deref(), cli.portable)
         }
+        Some(Command::Audit { action }) => run_audit_action(action, &paths),
+        Some(Command::Stop) => match KillSwitch::send_stop(&paths.state).await {
+            Ok(()) => {
+                println!("Sent stop signal to running Kodai instance.");
+                Ok(0)
+            }
+            Err(err) => {
+                eprintln!(
+                        "Could not signal running Kodai instance.\nWhy: {err}\nTry: ensure a Kodai run is active in '{}'.",
+                        paths.state.display()
+                    );
+                Ok(1)
+            }
+        },
         Some(Command::Version) => unreachable!("handled above"),
         None => {
             println!(
@@ -317,7 +361,12 @@ async fn run_task(
         Box::new(DenyAllHandler)
     };
 
-    let agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions));
+    let audit_dir = paths.state.join("audit");
+    let audit_log = AuditLog::open(&audit_dir).ok();
+    let mut agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions));
+    if let Some(ref al) = audit_log {
+        agent = agent.with_audit_log(al);
+    }
     let outcome = agent
         .run(
             &AgentConfig {
@@ -489,6 +538,45 @@ fn run_config_action(
             let _cfg = load_effective(paths, workspace, portable)?;
             println!("Configuration is valid.");
             Ok(0)
+        }
+    }
+}
+
+fn run_audit_action(action: AuditAction, paths: &Paths) -> Result<i32> {
+    let audit_dir = paths.state.join("audit");
+    match action {
+        AuditAction::Show { since, json } => {
+            let records = read_audit_records(&audit_dir, since)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&records)?);
+            } else if records.is_empty() {
+                println!("No audit records found in '{}'.", audit_dir.display());
+            } else {
+                for r in records {
+                    println!(
+                        "[seq={}] ts={} session={} {:?}",
+                        r.seq, r.timestamp_secs, r.session_id, r.event
+                    );
+                }
+            }
+            Ok(0)
+        }
+        AuditAction::Verify { json } => {
+            let report = verify_audit_dir(&audit_dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.valid {
+                println!(
+                    "Audit chain verified: {} records across {} file(s).",
+                    report.records_verified, report.files_checked
+                );
+            } else {
+                eprintln!(
+                    "Audit chain verification FAILED: {}",
+                    report.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+            Ok(if report.valid { 0 } else { 1 })
         }
     }
 }

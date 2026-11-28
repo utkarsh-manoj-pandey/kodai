@@ -1,0 +1,22 @@
+[package]
+name = "kodai-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kodai-safety = { path = "../crates/kodai-safety" }
+
+[[bin]]
+name = "cmdparse_fuzz"
+path = "fuzz_targets/cmdparse_fuzz.rs"
+doc = false
+
+[[bin]]
+name = "paths_fuzz"
+path = "fuzz_targets/paths_fuzz.rs"
+doc = false

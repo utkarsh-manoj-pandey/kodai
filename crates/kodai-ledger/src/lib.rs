@@ -2,10 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_compiles() {
-        // Placeholder test for M00 workspace verification.
-    }
-}
+pub mod audit;
+
+pub use audit::{
+    read_audit_records, verify_audit_dir, AuditError, AuditEventKind, AuditLog, AuditRecord,
+    AuditVerifyReport, GENESIS_HASH, MAX_AUDIT_FILE_BYTES,
+};

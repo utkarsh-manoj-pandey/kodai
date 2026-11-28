@@ -66,6 +66,21 @@
 **Decision.** Implement `estimate_tokens(text)` as `ceil(chars / 3.5)` returning `TokenCount { tokens, approximate: true }` behind `LlmProvider::count_tokens`.
 **Consequences.** Fast, zero-RAM, zero-dependency estimation that errs slightly conservative for code; providers with native tokenizers can override `count_tokens` later.
 
+## ADR-016: Pure-Rust structural command parser over `tree-sitter-bash` — Accepted — 2026-11-29
+**Context.** `kodai-safety::cmdparse` needs structural parsing for bash/sh/zsh plus conservative PowerShell/cmd.exe tokenization without requiring a C toolchain on Windows/macOS/musl or inflating binary size.
+**Decision.** Implement a pure-Rust recursive-descent POSIX/bash lexer and parser alongside conservative PowerShell and cmd.exe tokenizers, escalating `Low`-confidence or unparseable syntax to `Ask`.
+**Consequences.** Zero C dependencies, deterministic memory, easy fuzzing; exotic bash syntax falls back safely to `Ask`.
+
+## ADR-017: Taint decay only on explicit user confirmation — Accepted — 2026-11-29
+**Context.** Untrusted external content (`web:...`, `mcp:...`, external files) may carry prompt injections.
+**Decision.** `TaintState` forces all sensitive action classes (`Network`, `ShellSideEffect`, `WriteOutsidePlan`, `SecretRead`) to `Ask` regardless of `Allow` rules, and clears only on `TaintState::clear_on_user_confirmation()`.
+**Consequences.** Prevents silent taint laundering across automatic steps; users confirm once to clear taint.
+
+## ADR-018: SHA-256 (`sha2`) for audit hash chain and project approvals — Accepted — 2026-11-29
+**Context.** `kodai-ledger::audit` and `kodai-safety::permissions` require collision-resistant hash chaining without adding new external crates in offline/minimal-dep builds.
+**Decision.** Use `sha2::Sha256` (already in workspace `Cargo.toml`) for `audit.jsonl` record chaining (`sha256(prev_hash || canonical_json)`) and `.kodai/approvals.toml` integrity hashes (superseding BLAKE3 in ADR-010).
+**Consequences.** Zero new dependencies and reproducible offline builds; `kodai audit verify` detects bit flips, line deletions, and truncation.
+
 ---
 
 ## Template

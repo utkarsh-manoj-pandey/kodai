@@ -748,7 +748,9 @@ dependencies = [
  "anyhow",
  "clap",
  "kodai-core",
+ "kodai-ledger",
  "kodai-providers",
+ "kodai-safety",
  "kodai-shadow",
  "kodai-tools",
  "serde",
@@ -771,7 +773,9 @@ dependencies = [
  "directories",
  "dunce",
  "futures-util",
+ "kodai-ledger",
  "kodai-providers",
+ "kodai-safety",
  "kodai-shadow",
  "kodai-testutil",
  "kodai-tools",
@@ -805,6 +809,15 @@ version = "0.1.0"
 [[package]]
 name = "kodai-ledger"
 version = "0.1.0"
+dependencies = [
+ "kodai-safety",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "kodai-mcp"
@@ -836,10 +849,30 @@ dependencies = [
 [[package]]
 name = "kodai-safety"
 version = "0.1.0"
+dependencies = [
+ "dunce",
+ "globset",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+]
 
 [[package]]
 name = "kodai-sandbox"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys 0.52.0",
+]
 
 [[package]]
 name = "kodai-shadow"

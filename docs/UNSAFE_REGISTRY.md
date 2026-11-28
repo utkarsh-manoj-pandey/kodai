@@ -5,5 +5,5 @@ Only crates explicitly listed below may use `#![deny(unsafe_code)]` with isolate
 
 | Crate | Module | Justification | Status |
 |---|---|---|---|
-| `kodai-sandbox` | *(planned M06)* | OS sandbox syscalls (Landlock/seccomp, Seatbelt, Windows Job Objects/restricted tokens) | Placeholder (no `unsafe` yet) |
+| `kodai-sandbox` | `process_tree` | Unix `killpg`/`kill` and Windows Job Objects (`CreateJobObjectW`, `SetInformationJobObject`, `AssignProcessToJobObject`, `TerminateJobObject`, `CloseHandle`) for process-tree kill switch | Active (`M02`, audited with `// SAFETY:` comments & tests) |
 | `kodai-engine` | *(planned M03/M05)* | Optional process/memory FFI if needed | Placeholder (no `unsafe` yet) |

@@ -9,7 +9,9 @@ rust-version.workspace = true
 directories.workspace = true
 dunce.workspace = true
 futures-util.workspace = true
+kodai-ledger = { path = "../kodai-ledger" }
 kodai-providers = { path = "../kodai-providers" }
+kodai-safety = { path = "../kodai-safety" }
 kodai-shadow = { path = "../kodai-shadow" }
 kodai-tools = { path = "../kodai-tools" }
 serde.workspace = true
