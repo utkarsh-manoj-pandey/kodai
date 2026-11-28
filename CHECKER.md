@@ -5,10 +5,10 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-11-28 19:48 UTC
-- **Git Branch / Commit:** `main` @ `6e7cc70` (uncommitted changes: 0)
-- **Current Milestone:** M01 (ready to start; M00 DONE with gaps)
-- **Milestones Completed:** 1 / 14
+- **Last Checked:** 2026-11-28 20:02 UTC
+- **Git Branch / Commit:** `main` @ `b1faded` (uncommitted changes: 31)
+- **Current Milestone:** M02 (ready to start; M01 DONE with gaps)
+- **Milestones Completed:** 2 / 14
 - **Kodai Originals Completed:** 0 / 25
 
 ---
@@ -31,7 +31,7 @@
 | ID | Title | Status | Date | Notes / Gaps |
 |---|---|---|---|---|
 | M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
-| M01 | Provider layer + minimal agent loop | TODO |  |  |
+| M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
 | M02 | Safety core v1 | TODO |  |  |
 | M03 | Local inference (managed engine) | TODO |  |  |
 | M04 | Small-model quality | TODO |  |  |
@@ -83,6 +83,8 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-11-28 20:02 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | NEW UPDATES |
+| 2026-11-28 20:01 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | Completed M01: provider layer, tools, checkpoints, agent loop, and CLI run/undo/session |
 | 2026-11-28 19:48 UTC | `6e7cc70` | M01 (ready to start; M00 DONE with gaps) | FIRST OFFICIAL BUILD |
 | 2026-11-28 19:48 UTC | `79c0a34` | M01 (ready to start; M00 DONE with gaps) | FIRST OFFICIAL BUILD |
 | 2026-11-28 19:47 UTC | `991d517` | M01 (ready to start; M00 DONE with gaps) | FIRST OFFICIAL BUILD |

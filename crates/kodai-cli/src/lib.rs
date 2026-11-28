@@ -4,14 +4,20 @@
 
 pub mod doctor;
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use kodai_core::{
-    init_logging, CliOverrides, Config, EnvOverrides, LogConfig, LogFormat, PathEnvOverrides,
-    PathOpts, Paths,
+    init_logging, AgentConfig, AgentLoop, ApprovalHandler, AutoApproveHandler, CliOverrides,
+    Config, DenyAllHandler, EnvOverrides, LogConfig, LogFormat, Mode, PathEnvOverrides, PathOpts,
+    Paths, SessionStore, TerminalApprovalHandler,
 };
+use kodai_providers::{CapabilityProfile, OpenAiCompatConfig, OpenAiCompatProvider};
+use kodai_shadow::CheckpointManager;
+use kodai_tools::ToolRegistry;
+use tokio_util::sync::CancellationToken;
 
 /// Formatted version string including version, git hash, and target triple.
 #[must_use]
@@ -67,14 +73,70 @@ impl From<CliLogFormat> for LogFormat {
     }
 }
 
+/// CLI mode flag for `kodai run`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum RunMode {
+    /// Prompt before mutating files.
+    Ask,
+    /// Read-only planning mode.
+    Plan,
+}
+
+impl From<RunMode> for Mode {
+    fn from(value: RunMode) -> Self {
+        match value {
+            RunMode::Ask => Self::Ask,
+            RunMode::Plan => Self::Plan,
+        }
+    }
+}
+
 /// Top-level CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run an autonomous coding task against a configured LLM provider.
+    Run {
+        /// Task description for Kodai.
+        task: String,
+        /// Provider name from `kodai.toml` (defaults to routing.default).
+        #[arg(long)]
+        provider: Option<String>,
+        /// Override model name.
+        #[arg(long)]
+        model: Option<String>,
+        /// Override maximum agent steps.
+        #[arg(long)]
+        max_steps: Option<u32>,
+        /// Operating mode (`ask` or `plan`).
+        #[arg(long, value_enum)]
+        mode: Option<RunMode>,
+        /// Non-interactive approval policy file (`allow_all`).
+        #[arg(long)]
+        yes_policy: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore workspace files to a prior checkpoint.
+    Undo {
+        /// Specific checkpoint ID (defaults to latest).
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// List or resume saved sessions.
+    Session {
+        /// Session sub-action.
+        #[command(subcommand)]
+        action: SessionAction,
+    },
     /// Diagnose environment, OS, RAM, CPU, git, config, and directories.
     Doctor {
         /// Output diagnostics as JSON.
         #[arg(long)]
         json: bool,
+        /// Also probe configured LLM provider endpoints (opt-in network check).
+        #[arg(long)]
+        providers: bool,
     },
     /// Inspect and validate Kodai configuration.
     Config {
@@ -85,6 +147,27 @@ pub enum Command {
     /// Print version information.
     #[command(hide = true)]
     Version,
+}
+
+/// Subcommands under `kodai session`.
+#[derive(Debug, Subcommand)]
+pub enum SessionAction {
+    /// List saved sessions.
+    List {
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume a saved session with a follow-up prompt.
+    Resume {
+        /// Session ID to resume.
+        id: String,
+        /// Follow-up prompt.
+        prompt: String,
+        /// Non-interactive approval policy file.
+        #[arg(long)]
+        yes_policy: Option<PathBuf>,
+    },
 }
 
 /// Subcommands under `kodai config`.
@@ -107,7 +190,7 @@ pub enum ConfigAction {
 }
 
 /// Execute the parsed CLI command and return an exit code.
-pub fn run(cli: Cli) -> Result<i32> {
+pub async fn run(cli: Cli) -> Result<i32> {
     if cli.version || matches!(cli.command, Some(Command::Version)) {
         println!("kodai {}", version_string());
         return Ok(0);
@@ -133,9 +216,52 @@ pub fn run(cli: Cli) -> Result<i32> {
     let _log_guard = init_logging(&log_cfg).ok();
 
     match cli.command {
-        Some(Command::Doctor { json }) => {
-            let ctx = doctor::ProbeCtx { paths, workspace };
-            let report = doctor::run_all(&ctx);
+        Some(Command::Run {
+            task,
+            provider,
+            model,
+            max_steps,
+            mode,
+            yes_policy,
+            json,
+        }) => {
+            let ws = workspace
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("cannot determine current workspace directory"))?;
+            let cfg = load_effective(&paths, Some(ws), cli.portable)?;
+            run_task(
+                &paths,
+                ws,
+                &cfg,
+                &task,
+                provider.as_deref(),
+                model.as_deref(),
+                max_steps,
+                mode.map(Mode::from),
+                yes_policy.as_deref(),
+                json,
+                None,
+            )
+            .await
+        }
+        Some(Command::Undo { to }) => {
+            let ws = workspace
+                .ok_or_else(|| anyhow::anyhow!("cannot determine current workspace directory"))?;
+            let mgr = CheckpointManager::new(ws);
+            let restored = mgr.restore(to.as_deref())?;
+            println!("Restored checkpoint {} ({})", restored.id, restored.note);
+            Ok(0)
+        }
+        Some(Command::Session { action }) => {
+            run_session_action(action, &paths, workspace.as_deref(), cli.portable).await
+        }
+        Some(Command::Doctor { json, providers }) => {
+            let ctx = doctor::ProbeCtx {
+                paths,
+                workspace,
+                check_providers: providers,
+            };
+            let report = doctor::run_all(&ctx).await;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -157,10 +283,170 @@ pub fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_task(
+    paths: &Paths,
+    workspace: &Path,
+    cfg: &Config,
+    task: &str,
+    provider_name: Option<&str>,
+    model_override: Option<&str>,
+    max_steps_override: Option<u32>,
+    mode_override: Option<Mode>,
+    yes_policy: Option<&Path>,
+    json_out: bool,
+    prior_messages: Option<Vec<kodai_providers::Message>>,
+) -> Result<i32> {
+    let provider = build_provider(cfg, provider_name, model_override)?;
+    let tools = ToolRegistry::with_builtins();
+    let sessions = SessionStore::new(&paths.data);
+
+    let approval: Box<dyn ApprovalHandler> = if let Some(policy_path) = yes_policy {
+        let content = std::fs::read_to_string(policy_path)?;
+        if content.trim().eq_ignore_ascii_case("allow_all") {
+            Box::new(AutoApproveHandler)
+        } else {
+            bail!(
+                "Unsupported --yes-policy file '{}'. Expected 'allow_all'.",
+                policy_path.display()
+            );
+        }
+    } else if std::io::stdin().is_terminal() {
+        Box::new(TerminalApprovalHandler)
+    } else {
+        Box::new(DenyAllHandler)
+    };
+
+    let agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions));
+    let outcome = agent
+        .run(
+            &AgentConfig {
+                workspace: workspace.to_path_buf(),
+                mode: mode_override.unwrap_or(cfg.general.mode),
+                max_steps: max_steps_override.unwrap_or(cfg.budget.max_steps),
+                cancellation: CancellationToken::new(),
+            },
+            task,
+            prior_messages,
+        )
+        .await?;
+
+    if json_out {
+        let payload = serde_json::json!({
+            "session_id": outcome.session_id,
+            "finished": outcome.finished,
+            "steps": outcome.steps,
+            "checkpoint_id": outcome.checkpoint_id,
+            "summary": outcome.summary,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!("{}", outcome.summary);
+        println!(
+            "\n[session: {} | steps: {} | checkpoint: {}]",
+            outcome.session_id,
+            outcome.steps,
+            outcome.checkpoint_id.as_deref().unwrap_or("none")
+        );
+    }
+
+    Ok(if outcome.finished { 0 } else { 4 })
+}
+
+fn build_provider(
+    cfg: &Config,
+    provider_name: Option<&str>,
+    model_override: Option<&str>,
+) -> Result<OpenAiCompatProvider> {
+    let key = provider_name.unwrap_or(&cfg.routing.default);
+    let p_cfg = cfg.providers.get(key);
+
+    let base_url = p_cfg
+        .and_then(|p| p.base_url.clone())
+        .or_else(|| std::env::var("KODAI_BASE_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string());
+
+    let model = model_override
+        .map(str::to_string)
+        .or_else(|| p_cfg.map(|p| p.model.clone()).filter(|m| !m.is_empty()))
+        .or_else(|| std::env::var("KODAI_MODEL").ok())
+        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
+
+    let api_key = std::env::var("KODAI_API_KEY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            p_cfg
+                .and_then(|p| p.api_key_ref.as_deref())
+                .and_then(|r| r.strip_prefix("env:"))
+                .and_then(|var| std::env::var(var).ok())
+        });
+
+    let provider = OpenAiCompatProvider::new(OpenAiCompatConfig {
+        id: key.to_string(),
+        base_url,
+        api_key,
+        model: model.clone(),
+        capabilities: CapabilityProfile {
+            model,
+            ..CapabilityProfile::default()
+        },
+        ..OpenAiCompatConfig::default()
+    })?;
+    Ok(provider)
+}
+
+async fn run_session_action(
+    action: SessionAction,
+    paths: &Paths,
+    workspace: Option<&Path>,
+    portable: bool,
+) -> Result<i32> {
+    let store = SessionStore::new(&paths.data);
+    match action {
+        SessionAction::List { json } => {
+            let list = store.list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else if list.is_empty() {
+                println!("No saved sessions.");
+            } else {
+                for s in list {
+                    println!("{} | {} | {}", s.id, s.outcome, s.goal);
+                }
+            }
+            Ok(0)
+        }
+        SessionAction::Resume {
+            id,
+            prompt,
+            yes_policy,
+        } => {
+            let prev = store.load(&id)?;
+            let ws = workspace.unwrap_or(&prev.workspace);
+            let cfg = load_effective(paths, Some(ws), portable)?;
+            run_task(
+                paths,
+                ws,
+                &cfg,
+                &prompt,
+                None,
+                None,
+                None,
+                None,
+                yes_policy.as_deref(),
+                false,
+                Some(prev.messages),
+            )
+            .await
+        }
+    }
+}
+
 fn run_config_action(
     action: ConfigAction,
     paths: &Paths,
-    workspace: Option<&std::path::Path>,
+    workspace: Option<&Path>,
     portable: bool,
 ) -> Result<i32> {
     match action {
@@ -207,11 +493,7 @@ fn run_config_action(
     }
 }
 
-fn load_effective(
-    paths: &Paths,
-    workspace: Option<&std::path::Path>,
-    portable: bool,
-) -> Result<Config> {
+fn load_effective(paths: &Paths, workspace: Option<&Path>, portable: bool) -> Result<Config> {
     let env = EnvOverrides::from_env()?;
     let cli = CliOverrides {
         portable: if portable { Some(true) } else { None },

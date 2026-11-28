@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use kodai_core::{CliOverrides, EnvOverrides, Paths};
+use kodai_providers::{HealthStatus, LlmProvider, OpenAiCompatConfig, OpenAiCompatProvider};
 use serde::Serialize;
 use sysinfo::System;
 
@@ -42,6 +43,8 @@ pub struct ProbeCtx {
     pub paths: Paths,
     /// Optional workspace root.
     pub workspace: Option<PathBuf>,
+    /// Whether to probe configured provider endpoints (opt-in network call).
+    pub check_providers: bool,
 }
 
 /// Trait implemented by every `kodai doctor` diagnostic probe.
@@ -69,9 +72,9 @@ impl DoctorReport {
     }
 }
 
-/// Run all registered M00 probes.
+/// Run all registered M00/M01 probes.
 #[must_use]
-pub fn run_all(ctx: &ProbeCtx) -> DoctorReport {
+pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(OsArchProbe),
         Box::new(ShellProbe),
@@ -82,10 +85,57 @@ pub fn run_all(ctx: &ProbeCtx) -> DoctorReport {
         Box::new(WritableDirsProbe),
     ];
 
-    let results = probes.into_iter().map(|p| p.run(ctx)).collect();
+    let mut results: Vec<ProbeResult> = probes.into_iter().map(|p| p.run(ctx)).collect();
+    if ctx.check_providers {
+        results.push(probe_default_provider(ctx).await);
+    }
     DoctorReport {
         version: crate::version_string(),
         probes: results,
+    }
+}
+
+async fn probe_default_provider(_ctx: &ProbeCtx) -> ProbeResult {
+    let base_url = std::env::var("KODAI_BASE_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string());
+    let model = std::env::var("KODAI_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
+    let Ok(provider) = OpenAiCompatProvider::new(OpenAiCompatConfig {
+        base_url: base_url.clone(),
+        model,
+        ..OpenAiCompatConfig::default()
+    }) else {
+        return ProbeResult {
+            name: "providers",
+            status: ProbeStatus::Fail,
+            detail: format!("failed to initialize provider client for {base_url}"),
+            fix: Some("Check KODAI_BASE_URL and TLS configuration.".to_string()),
+        };
+    };
+
+    match provider.health().await {
+        HealthStatus::Healthy { detail } => ProbeResult {
+            name: "providers",
+            status: ProbeStatus::Ok,
+            detail,
+            fix: None,
+        },
+        HealthStatus::Degraded { reason } => ProbeResult {
+            name: "providers",
+            status: ProbeStatus::Warn,
+            detail: reason,
+            fix: Some("Verify API key and endpoint /v1/models support.".to_string()),
+        },
+        HealthStatus::Unreachable { reason } => ProbeResult {
+            name: "providers",
+            status: ProbeStatus::Warn,
+            detail: reason,
+            fix: Some("Start your local LLM server (Ollama/LM Studio/llama.cpp) or configure a cloud provider.".to_string()),
+        },
     }
 }
 

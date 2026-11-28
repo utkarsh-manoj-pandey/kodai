@@ -1,5 +1,8 @@
-   0.064080416s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_cli", ["lib"], "/home/utkarsh/kodai/crates/kodai-cli/src/lib.rs", Edition2021) }
-   0.064106739s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-7830651c66658300/lib-kodai_cli`
+   0.133359378s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint: stale: changed "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs"
+   0.133382089s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:           (vs) "/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-f6b6ee5b4239f78f/dep-lib-kodai_shadow"
+   0.133388541s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:                FileTime { seconds: 1795896123, nanos: 105164389 } < FileTime { seconds: 1795896123, nanos: 729982732 }
+   0.134838635s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_cli", ["lib"], "/home/utkarsh/kodai/crates/kodai-cli/src/lib.rs", Edition2021) }
+   0.134863610s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-393eca6fc4763f57/lib-kodai_cli`
 
 Caused by:
     No such file or directory (os error 2)
@@ -40,8 +43,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.108756538s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_core", ["lib"], "/home/utkarsh/kodai/crates/kodai-core/src/lib.rs", Edition2021) }
-   0.108772925s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-core-4c2654ee72c18fdb/lib-kodai_core`
+   0.153285473s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_core", ["lib"], "/home/utkarsh/kodai/crates/kodai-core/src/lib.rs", Edition2021) }
+   0.153300541s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-core-c1abc899877f850e/lib-kodai_core`
 
 Caused by:
     No such file or directory (os error 2)
@@ -83,8 +86,98 @@ Stack backtrace:
   24: <unknown>
   25: __libc_start_main
   26: <unknown>
-   0.114030113s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_cli", ["lib"], "/home/utkarsh/kodai/crates/kodai-cli/src/lib.rs", Edition2021) }
-   0.114047441s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-902d002b533084bb/test-lib-kodai_cli`
+   0.154556410s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_providers", ["lib"], "/home/utkarsh/kodai/crates/kodai-providers/src/lib.rs", Edition2021) }
+   0.154569464s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-providers-74e9483b69147ae4/lib-kodai_providers`
+
+Caused by:
+    No such file or directory (os error 2)
+
+Stack backtrace:
+   0: cargo_util::paths::read_bytes
+   1: cargo_util::paths::read
+   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
+   3: cargo::core::compiler::fingerprint::prepare_target
+   4: cargo::core::compiler::compile
+   5: cargo::core::compiler::compile
+   6: cargo::core::compiler::compile
+   7: <cargo::core::compiler::build_runner::BuildRunner>::compile
+   8: cargo::ops::cargo_compile::compile_with_exec
+   9: cargo::ops::cargo_compile::compile
+  10: cargo::commands::check::exec
+  11: <cargo::cli::Exec>::exec
+  12: cargo::main
+  13: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+  14: std::rt::lang_start::<()>::{closure#0}
+  15: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
+  16: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  17: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  18: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  19: std::rt::lang_start_internal::{closure#0}
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
+  20: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  21: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  22: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  23: std::rt::lang_start_internal
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
+  24: main
+  25: <unknown>
+  26: __libc_start_main
+  27: <unknown>
+   0.161953846s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint: fingerprint dirty for kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_shadow", ["lib"], "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", Edition2021) }
+   0.161971378s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleItem(ChangedFile { reference: "/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-f6b6ee5b4239f78f/dep-lib-kodai_shadow", reference_mtime: FileTime { seconds: 1795896123, nanos: 105164389 }, stale: "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", stale_mtime: FileTime { seconds: 1795896123, nanos: 729982732 } }))
+   0.162598762s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_tools", ["lib"], "/home/utkarsh/kodai/crates/kodai-tools/src/lib.rs", Edition2021) }
+   0.162607758s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tools-0a7971e0af10207b/lib-kodai_tools`
+
+Caused by:
+    No such file or directory (os error 2)
+
+Stack backtrace:
+   0: cargo_util::paths::read_bytes
+   1: cargo_util::paths::read
+   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
+   3: cargo::core::compiler::fingerprint::prepare_target
+   4: cargo::core::compiler::compile
+   5: cargo::core::compiler::compile
+   6: cargo::core::compiler::compile
+   7: <cargo::core::compiler::build_runner::BuildRunner>::compile
+   8: cargo::ops::cargo_compile::compile_with_exec
+   9: cargo::ops::cargo_compile::compile
+  10: cargo::commands::check::exec
+  11: <cargo::cli::Exec>::exec
+  12: cargo::main
+  13: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+  14: std::rt::lang_start::<()>::{closure#0}
+  15: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
+  16: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  17: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  18: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  19: std::rt::lang_start_internal::{closure#0}
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
+  20: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  21: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  22: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  23: std::rt::lang_start_internal
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
+  24: main
+  25: <unknown>
+  26: __libc_start_main
+  27: <unknown>
+   0.165721354s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_cli", ["lib"], "/home/utkarsh/kodai/crates/kodai-cli/src/lib.rs", Edition2021) }
+   0.165735951s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai_cli"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-990d7264ba5fd16e/test-lib-kodai_cli`
 
 Caused by:
     No such file or directory (os error 2)
@@ -125,8 +218,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.115116804s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: false }/TargetInner { name: "kodai", doc: true, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/src/main.rs", Edition2021) }
-   0.115126059s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-b8a67b7f643336f2/bin-kodai`
+   0.166991540s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: false }/TargetInner { name: "kodai", doc: true, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/src/main.rs", Edition2021) }
+   0.167001097s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-18a15da3a8776293/bin-kodai`
 
 Caused by:
     No such file or directory (os error 2)
@@ -167,8 +260,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.115494369s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { name: "kodai", doc: true, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/src/main.rs", Edition2021) }
-   0.115503434s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-2128fb9022f7449a/test-bin-kodai`
+   0.167585252s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { name: "kodai", doc: true, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/src/main.rs", Edition2021) }
+   0.167596883s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="kodai"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-92275f88b8b1d461/test-bin-kodai`
 
 Caused by:
     No such file or directory (os error 2)
@@ -209,8 +302,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.115851681s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="cli_integration"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { kind: "test", name: "cli_integration", benched: false, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/tests/cli_integration.rs", Edition2021) }
-   0.115859825s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="cli_integration"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-855b6e94c0df638e/test-integration-test-cli_integration`
+   0.168169187s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="cli_integration"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)/Check { test: true }/TargetInner { kind: "test", name: "cli_integration", benched: false, ..: with_path("/home/utkarsh/kodai/crates/kodai-cli/tests/cli_integration.rs", Edition2021) }
+   0.168180738s  INFO prepare_target{force=false package_id=kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli) target="cli_integration"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-cli-ba593e641b37de57/test-integration-test-cli_integration`
 
 Caused by:
     No such file or directory (os error 2)
@@ -251,8 +344,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.116199739s  INFO prepare_target{force=false package_id=kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context) target="kodai_context"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_context", ["lib"], "/home/utkarsh/kodai/crates/kodai-context/src/lib.rs", Edition2021) }
-   0.116208142s  INFO prepare_target{force=false package_id=kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context) target="kodai_context"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-context-1056e4f70007fc1a/lib-kodai_context`
+   0.169141740s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_core", ["lib"], "/home/utkarsh/kodai/crates/kodai-core/src/lib.rs", Edition2021) }
+   0.169154603s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-core-e9491f7ae313c4dc/test-lib-kodai_core`
 
 Caused by:
     No such file or directory (os error 2)
@@ -293,8 +386,51 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.116423063s  INFO prepare_target{force=false package_id=kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context) target="kodai_context"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_context", ["lib"], "/home/utkarsh/kodai/crates/kodai-context/src/lib.rs", Edition2021) }
-   0.116431987s  INFO prepare_target{force=false package_id=kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context) target="kodai_context"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-context-4eb4072b0fdf4323/test-lib-kodai_context`
+   0.169617497s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_testutil", ["lib"], "/home/utkarsh/kodai/crates/kodai-testutil/src/lib.rs", Edition2021) }
+   0.169626503s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-testutil-bc47a6e320ff070f/lib-kodai_testutil`
+
+Caused by:
+    No such file or directory (os error 2)
+
+Stack backtrace:
+   0: cargo_util::paths::read_bytes
+   1: cargo_util::paths::read
+   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
+   3: cargo::core::compiler::fingerprint::prepare_target
+   4: cargo::core::compiler::compile
+   5: cargo::core::compiler::compile
+   6: <cargo::core::compiler::build_runner::BuildRunner>::compile
+   7: cargo::ops::cargo_compile::compile_with_exec
+   8: cargo::ops::cargo_compile::compile
+   9: cargo::commands::check::exec
+  10: <cargo::cli::Exec>::exec
+  11: cargo::main
+  12: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+  13: std::rt::lang_start::<()>::{closure#0}
+  14: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
+  15: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  16: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  17: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  18: std::rt::lang_start_internal::{closure#0}
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
+  19: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
+  20: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
+  21: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
+  22: std::rt::lang_start_internal
+             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
+  23: main
+  24: <unknown>
+  25: __libc_start_main
+  26: <unknown>
+   0.170773675s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_providers", ["lib"], "/home/utkarsh/kodai/crates/kodai-providers/src/lib.rs", Edition2021) }
+   0.170782160s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-providers-3dabe9ff6dfd8bbc/test-lib-kodai_providers`
 
 Caused by:
     No such file or directory (os error 2)
@@ -335,8 +471,13 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.116686802s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_core", ["lib"], "/home/utkarsh/kodai/crates/kodai-core/src/lib.rs", Edition2021) }
-   0.116695236s  INFO prepare_target{force=false package_id=kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core) target="kodai_core"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-core-21fdc6422af9d7c5/test-lib-kodai_core`
+   0.171359162s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint: stale: changed "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs"
+   0.171364271s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:           (vs) "/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-db34a655a3c273b4/dep-test-lib-kodai_shadow"
+   0.171367527s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:                FileTime { seconds: 1795896123, nanos: 513113062 } < FileTime { seconds: 1795896123, nanos: 729982732 }
+   0.171402942s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint: fingerprint dirty for kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_shadow", ["lib"], "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", Edition2021) }
+   0.171410025s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleItem(ChangedFile { reference: "/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-db34a655a3c273b4/dep-test-lib-kodai_shadow", reference_mtime: FileTime { seconds: 1795896123, nanos: 513113062 }, stale: "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", stale_mtime: FileTime { seconds: 1795896123, nanos: 729982732 } }))
+   0.171646386s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_testutil", ["lib"], "/home/utkarsh/kodai/crates/kodai-testutil/src/lib.rs", Edition2021) }
+   0.171654260s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-testutil-32e2c2b3028cdbe8/test-lib-kodai_testutil`
 
 Caused by:
     No such file or directory (os error 2)
@@ -377,8 +518,8 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.117022059s  INFO prepare_target{force=false package_id=kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit) target="kodai_edit"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_edit", ["lib"], "/home/utkarsh/kodai/crates/kodai-edit/src/lib.rs", Edition2021) }
-   0.117030142s  INFO prepare_target{force=false package_id=kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit) target="kodai_edit"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-edit-237a8a6796f20109/lib-kodai_edit`
+   0.172025637s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_tools", ["lib"], "/home/utkarsh/kodai/crates/kodai-tools/src/lib.rs", Edition2021) }
+   0.172033291s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tools-18bf242fb796f1e3/test-lib-kodai_tools`
 
 Caused by:
     No such file or directory (os error 2)
@@ -419,1325 +560,10 @@ Stack backtrace:
   23: <unknown>
   24: __libc_start_main
   25: <unknown>
-   0.117221434s  INFO prepare_target{force=false package_id=kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit) target="kodai_edit"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_edit", ["lib"], "/home/utkarsh/kodai/crates/kodai-edit/src/lib.rs", Edition2021) }
-   0.117229026s  INFO prepare_target{force=false package_id=kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit) target="kodai_edit"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-edit-ff1b79ea9c870cd0/test-lib-kodai_edit`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.117460503s  INFO prepare_target{force=false package_id=kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine) target="kodai_engine"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_engine", ["lib"], "/home/utkarsh/kodai/crates/kodai-engine/src/lib.rs", Edition2021) }
-   0.117469989s  INFO prepare_target{force=false package_id=kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine) target="kodai_engine"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-engine-cf6b7176e5120ce7/lib-kodai_engine`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.117679570s  INFO prepare_target{force=false package_id=kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine) target="kodai_engine"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_engine", ["lib"], "/home/utkarsh/kodai/crates/kodai-engine/src/lib.rs", Edition2021) }
-   0.117687283s  INFO prepare_target{force=false package_id=kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine) target="kodai_engine"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-engine-a48b2d86d941c0cb/test-lib-kodai_engine`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.117882090s  INFO prepare_target{force=false package_id=kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor) target="kodai_governor"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_governor", ["lib"], "/home/utkarsh/kodai/crates/kodai-governor/src/lib.rs", Edition2021) }
-   0.117890264s  INFO prepare_target{force=false package_id=kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor) target="kodai_governor"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-governor-1c5e38b034a41dec/lib-kodai_governor`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.118075145s  INFO prepare_target{force=false package_id=kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor) target="kodai_governor"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_governor", ["lib"], "/home/utkarsh/kodai/crates/kodai-governor/src/lib.rs", Edition2021) }
-   0.118082838s  INFO prepare_target{force=false package_id=kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor) target="kodai_governor"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-governor-31265a684b148af7/test-lib-kodai_governor`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.118281211s  INFO prepare_target{force=false package_id=kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index) target="kodai_index"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_index", ["lib"], "/home/utkarsh/kodai/crates/kodai-index/src/lib.rs", Edition2021) }
-   0.118288974s  INFO prepare_target{force=false package_id=kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index) target="kodai_index"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-index-1138b95ab62b6016/lib-kodai_index`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.118468847s  INFO prepare_target{force=false package_id=kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index) target="kodai_index"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_index", ["lib"], "/home/utkarsh/kodai/crates/kodai-index/src/lib.rs", Edition2021) }
-   0.118475978s  INFO prepare_target{force=false package_id=kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index) target="kodai_index"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-index-cb95db65199383a7/test-lib-kodai_index`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.118651685s  INFO prepare_target{force=false package_id=kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger) target="kodai_ledger"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_ledger", ["lib"], "/home/utkarsh/kodai/crates/kodai-ledger/src/lib.rs", Edition2021) }
-   0.118659007s  INFO prepare_target{force=false package_id=kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger) target="kodai_ledger"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-ledger-f1970a8114dd068a/lib-kodai_ledger`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.118841424s  INFO prepare_target{force=false package_id=kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger) target="kodai_ledger"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_ledger", ["lib"], "/home/utkarsh/kodai/crates/kodai-ledger/src/lib.rs", Edition2021) }
-   0.118848746s  INFO prepare_target{force=false package_id=kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger) target="kodai_ledger"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-ledger-23aafa933f51439b/test-lib-kodai_ledger`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.119021728s  INFO prepare_target{force=false package_id=kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp) target="kodai_mcp"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_mcp", ["lib"], "/home/utkarsh/kodai/crates/kodai-mcp/src/lib.rs", Edition2021) }
-   0.119028779s  INFO prepare_target{force=false package_id=kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp) target="kodai_mcp"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-mcp-2aade62d556013d3/lib-kodai_mcp`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.119238862s  INFO prepare_target{force=false package_id=kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp) target="kodai_mcp"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_mcp", ["lib"], "/home/utkarsh/kodai/crates/kodai-mcp/src/lib.rs", Edition2021) }
-   0.119248547s  INFO prepare_target{force=false package_id=kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp) target="kodai_mcp"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-mcp-3bb798c180e587e1/test-lib-kodai_mcp`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.119469477s  INFO prepare_target{force=false package_id=kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models) target="kodai_models"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_models", ["lib"], "/home/utkarsh/kodai/crates/kodai-models/src/lib.rs", Edition2021) }
-   0.119478142s  INFO prepare_target{force=false package_id=kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models) target="kodai_models"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-models-f037d77403ce234b/lib-kodai_models`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.119731575s  INFO prepare_target{force=false package_id=kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models) target="kodai_models"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_models", ["lib"], "/home/utkarsh/kodai/crates/kodai-models/src/lib.rs", Edition2021) }
-   0.119740589s  INFO prepare_target{force=false package_id=kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models) target="kodai_models"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-models-5fe5b41a144217cd/test-lib-kodai_models`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.120000293s  INFO prepare_target{force=false package_id=kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins) target="kodai_plugins"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_plugins", ["lib"], "/home/utkarsh/kodai/crates/kodai-plugins/src/lib.rs", Edition2021) }
-   0.120012362s  INFO prepare_target{force=false package_id=kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins) target="kodai_plugins"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-plugins-6e855419bf224351/lib-kodai_plugins`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.120280730s  INFO prepare_target{force=false package_id=kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins) target="kodai_plugins"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_plugins", ["lib"], "/home/utkarsh/kodai/crates/kodai-plugins/src/lib.rs", Edition2021) }
-   0.120290455s  INFO prepare_target{force=false package_id=kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins) target="kodai_plugins"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-plugins-d3241fe2f5f96a94/test-lib-kodai_plugins`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.120527291s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_providers", ["lib"], "/home/utkarsh/kodai/crates/kodai-providers/src/lib.rs", Edition2021) }
-   0.120537498s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-providers-2e706319c67ddbd6/lib-kodai_providers`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.120760031s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_providers", ["lib"], "/home/utkarsh/kodai/crates/kodai-providers/src/lib.rs", Edition2021) }
-   0.120768695s  INFO prepare_target{force=false package_id=kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers) target="kodai_providers"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-providers-18992e6e29a770dc/test-lib-kodai_providers`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.120982203s  INFO prepare_target{force=false package_id=kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety) target="kodai_safety"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_safety", ["lib"], "/home/utkarsh/kodai/crates/kodai-safety/src/lib.rs", Edition2021) }
-   0.120990677s  INFO prepare_target{force=false package_id=kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety) target="kodai_safety"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-safety-0cff198d1aae9022/lib-kodai_safety`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.121223606s  INFO prepare_target{force=false package_id=kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety) target="kodai_safety"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_safety", ["lib"], "/home/utkarsh/kodai/crates/kodai-safety/src/lib.rs", Edition2021) }
-   0.121232451s  INFO prepare_target{force=false package_id=kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety) target="kodai_safety"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-safety-965451709884dfc3/test-lib-kodai_safety`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.121444687s  INFO prepare_target{force=false package_id=kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox) target="kodai_sandbox"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_sandbox", ["lib"], "/home/utkarsh/kodai/crates/kodai-sandbox/src/lib.rs", Edition2021) }
-   0.121453862s  INFO prepare_target{force=false package_id=kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox) target="kodai_sandbox"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-sandbox-22ba55bd64eabe64/lib-kodai_sandbox`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.121674842s  INFO prepare_target{force=false package_id=kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox) target="kodai_sandbox"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_sandbox", ["lib"], "/home/utkarsh/kodai/crates/kodai-sandbox/src/lib.rs", Edition2021) }
-   0.121684287s  INFO prepare_target{force=false package_id=kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox) target="kodai_sandbox"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-sandbox-b81265300b8bf446/test-lib-kodai_sandbox`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.121902583s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_shadow", ["lib"], "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", Edition2021) }
-   0.121911307s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-0dcad59fbaa04971/lib-kodai_shadow`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.122152210s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_shadow", ["lib"], "/home/utkarsh/kodai/crates/kodai-shadow/src/lib.rs", Edition2021) }
-   0.122161725s  INFO prepare_target{force=false package_id=kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow) target="kodai_shadow"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-shadow-21f120fe053f2336/test-lib-kodai_shadow`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.122380221s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_testutil", ["lib"], "/home/utkarsh/kodai/crates/kodai-testutil/src/lib.rs", Edition2021) }
-   0.122388815s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-testutil-c14d8e93d584ce5a/lib-kodai_testutil`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.122600500s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_testutil", ["lib"], "/home/utkarsh/kodai/crates/kodai-testutil/src/lib.rs", Edition2021) }
-   0.122608834s  INFO prepare_target{force=false package_id=kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil) target="kodai_testutil"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-testutil-e1a28dda8d9b24c9/test-lib-kodai_testutil`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.122831407s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_tools", ["lib"], "/home/utkarsh/kodai/crates/kodai-tools/src/lib.rs", Edition2021) }
-   0.122840141s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tools-5fdcc634c5e6c87e/lib-kodai_tools`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.123177511s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_tools", ["lib"], "/home/utkarsh/kodai/crates/kodai-tools/src/lib.rs", Edition2021) }
-   0.123185994s  INFO prepare_target{force=false package_id=kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools) target="kodai_tools"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tools-c442fa863fd75ccb/test-lib-kodai_tools`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.123406664s  INFO prepare_target{force=false package_id=kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui) target="kodai_tui"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_tui", ["lib"], "/home/utkarsh/kodai/crates/kodai-tui/src/lib.rs", Edition2021) }
-   0.123418714s  INFO prepare_target{force=false package_id=kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui) target="kodai_tui"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tui-526e9b7eaff5cb0c/lib-kodai_tui`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.123627614s  INFO prepare_target{force=false package_id=kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui) target="kodai_tui"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_tui", ["lib"], "/home/utkarsh/kodai/crates/kodai-tui/src/lib.rs", Edition2021) }
-   0.123636358s  INFO prepare_target{force=false package_id=kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui) target="kodai_tui"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-tui-dc905d67ca16670c/test-lib-kodai_tui`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.123852270s  INFO prepare_target{force=false package_id=kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify) target="kodai_verify"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("kodai_verify", ["lib"], "/home/utkarsh/kodai/crates/kodai-verify/src/lib.rs", Edition2021) }
-   0.123860484s  INFO prepare_target{force=false package_id=kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify) target="kodai_verify"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-verify-a9af903315f8fd93/lib-kodai_verify`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-   0.124088185s  INFO prepare_target{force=false package_id=kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify) target="kodai_verify"}: cargo::core::compiler::fingerprint: fingerprint error for kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("kodai_verify", ["lib"], "/home/utkarsh/kodai/crates/kodai-verify/src/lib.rs", Edition2021) }
-   0.124096989s  INFO prepare_target{force=false package_id=kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify) target="kodai_verify"}: cargo::core::compiler::fingerprint:     err: failed to read `/home/utkarsh/kodai/target/debug/.fingerprint/kodai-verify-3fde1b6cd5195a3e/test-lib-kodai_verify`
-
-Caused by:
-    No such file or directory (os error 2)
-
-Stack backtrace:
-   0: cargo_util::paths::read_bytes
-   1: cargo_util::paths::read
-   2: cargo::core::compiler::fingerprint::_compare_old_fingerprint
-   3: cargo::core::compiler::fingerprint::prepare_target
-   4: cargo::core::compiler::compile
-   5: <cargo::core::compiler::build_runner::BuildRunner>::compile
-   6: cargo::ops::cargo_compile::compile_with_exec
-   7: cargo::ops::cargo_compile::compile
-   8: cargo::commands::check::exec
-   9: <cargo::cli::Exec>::exec
-  10: cargo::main
-  11: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
-  12: std::rt::lang_start::<()>::{closure#0}
-  13: <&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync as core::ops::function::FnOnce<()>>::call_once
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/ops/function.rs:287:21
-  14: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  15: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  16: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync, i32>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  17: std::rt::lang_start_internal::{closure#0}
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:175:24
-  18: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:576:43
-  19: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panicking.rs:544:19
-  20: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/panic.rs:359:14
-  21: std::rt::lang_start_internal
-             at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/rt.rs:171:5
-  22: main
-  23: <unknown>
-  24: __libc_start_main
-  25: <unknown>
-    Checking kodai-index v0.1.0 (/home/utkarsh/kodai/crates/kodai-index)
-    Checking kodai-tui v0.1.0 (/home/utkarsh/kodai/crates/kodai-tui)
-    Checking kodai-context v0.1.0 (/home/utkarsh/kodai/crates/kodai-context)
-    Checking kodai-sandbox v0.1.0 (/home/utkarsh/kodai/crates/kodai-sandbox)
-    Checking kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)
-    Checking kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)
-    Checking kodai-engine v0.1.0 (/home/utkarsh/kodai/crates/kodai-engine)
-    Checking kodai-governor v0.1.0 (/home/utkarsh/kodai/crates/kodai-governor)
-    Checking kodai-edit v0.1.0 (/home/utkarsh/kodai/crates/kodai-edit)
-    Checking kodai-verify v0.1.0 (/home/utkarsh/kodai/crates/kodai-verify)
-    Checking kodai-mcp v0.1.0 (/home/utkarsh/kodai/crates/kodai-mcp)
-    Checking kodai-plugins v0.1.0 (/home/utkarsh/kodai/crates/kodai-plugins)
-    Checking kodai-ledger v0.1.0 (/home/utkarsh/kodai/crates/kodai-ledger)
-    Checking kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)
-    Checking kodai-models v0.1.0 (/home/utkarsh/kodai/crates/kodai-models)
-    Checking kodai-safety v0.1.0 (/home/utkarsh/kodai/crates/kodai-safety)
     Checking kodai-shadow v0.1.0 (/home/utkarsh/kodai/crates/kodai-shadow)
     Checking kodai-providers v0.1.0 (/home/utkarsh/kodai/crates/kodai-providers)
+    Checking kodai-tools v0.1.0 (/home/utkarsh/kodai/crates/kodai-tools)
+    Checking kodai-testutil v0.1.0 (/home/utkarsh/kodai/crates/kodai-testutil)
+    Checking kodai-core v0.1.0 (/home/utkarsh/kodai/crates/kodai-core)
     Checking kodai-cli v0.1.0 (/home/utkarsh/kodai/crates/kodai-cli)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.08s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.34s

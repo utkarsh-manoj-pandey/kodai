@@ -2,7 +2,7 @@
 
 > Update after every milestone and whenever something is learned. Be honest: mark what was **not** tested. Dates in ISO format.
 
-**Current milestone:** M01 (ready to start; M00 DONE with gaps)
+**Current milestone:** M02 (ready to start; M01 DONE with gaps)
 **Build mode:** AUTONOMOUS-BUILD (default; human may change)
 **Last updated:** 2026-11-29
 
@@ -13,7 +13,7 @@
 | ID | Title | Status | Date | Notes / gaps |
 |---|---|---|---|---|
 | M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
-| M01 | Provider layer + minimal agent loop | TODO | | |
+| M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
 | M02 | Safety core v1 | TODO | | |
 | M03 | Local inference (managed engine) | TODO | | |
 | M04 | Small-model quality | TODO | | |
@@ -67,6 +67,11 @@
 | | | | |
 
 ## Plans (one per milestone, written before coding)
+### Plan for M01
+- **Files:** `Cargo.toml` (M01 deps), `kodai-providers` (`types`, `sse`, `openai_compat`, `lib`), `kodai-testutil` (`MockProvider`), `kodai-tools` (`list_dir`, `read_file`, `search`, `edit`, `write_file`, `finish`), `kodai-shadow` (`checkpoint` git CLI + fallback snapshot store), `kodai-core` (`prompt`, `session`, `agent`), `kodai-cli` (`run`, `undo`, `session`, `doctor --providers`), `docs/MANUAL_TESTS.md`.
+- **Tests:** SSE parser tests, `TcpListener` mock HTTP server tests (retry/backoff/429/cancel), `MockProvider` agent loop tests (happy path, repair, step limit, denial, cancel), edit tool whitespace/CRLF/error tests, git/non-git checkpoint & undo tests.
+- **Risks:** Provider tool-call delta format differences; mitigated by normalizing in `openai_compat.rs` and supporting JSON-in-text fallback.
+
 ### Plan for M00
 - **Files:** Workspace `Cargo.toml`, `clippy.toml`, `rustfmt.toml`, 19 crates under `crates/`, `kodai-core` (`paths`, `config`, `logging`), `kodai-cli` (`doctor`, `config`, `--version`), `.github/workflows/ci.yml`, `docs/ARCHITECTURE.md`, `docs/UNSAFE_REGISTRY.md`.
 - **Tests:** `kodai --version` integration test, config precedence & safety-floor tests, `Paths` temp/env/portable tests, `doctor --json` parse test, log rotation cap test.
@@ -76,4 +81,5 @@
 _(List anything deferred with a reason and a target milestone.)_
 
 ## NEEDS HUMAN TEST list
-_(Item → procedure ID in `docs/MANUAL_TESTS.md`.)_
+- Live Ollama / LM Studio / llama.cpp server run (`M01-LIVE-01`) → `docs/MANUAL_TESTS.md`
+- Live Cloud OpenAI-compatible API run (`M01-LIVE-02`) → `docs/MANUAL_TESTS.md`

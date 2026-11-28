@@ -56,6 +56,16 @@
 **Decision.** Use `dunce::canonicalize` in `kodai_core::paths::Paths::canonicalize_clean` to normalize paths consistently across Windows, macOS, and Linux.
 **Consequences.** Minimal dependency (`dunce` 1.0, MIT/Apache-2.0); clean path display and comparison on all Tier-1 OSes.
 
+## ADR-014: Bounded custom SSE parser in `kodai-providers` — Accepted — 2026-11-29
+**Context.** OpenAI-compatible streaming requires handling chunk boundaries, multi-line `data:`, keep-alive comments, and `[DONE]` without unbounded buffering.
+**Decision.** Implement `SseParser` in `kodai-providers` with a strict `MAX_SSE_BUFFER_BYTES` (1 MiB) cap instead of adding an external SSE dependency.
+**Consequences.** Zero extra dependencies, deterministic memory cap, and full unit-test coverage of malformed/chunked frames.
+
+## ADR-015: Conservative `chars / 3.5` approximate token estimator — Accepted — 2026-11-29
+**Context.** Many OpenAI-compatible endpoints do not expose a pre-flight tokenizer endpoint.
+**Decision.** Implement `estimate_tokens(text)` as `ceil(chars / 3.5)` returning `TokenCount { tokens, approximate: true }` behind `LlmProvider::count_tokens`.
+**Consequences.** Fast, zero-RAM, zero-dependency estimation that errs slightly conservative for code; providers with native tokenizers can override `count_tokens` later.
+
 ---
 
 ## Template

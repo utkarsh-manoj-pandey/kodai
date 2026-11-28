@@ -13,9 +13,14 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 kodai-core = { path = "../kodai-core" }
+kodai-providers = { path = "../kodai-providers" }
+kodai-shadow = { path = "../kodai-shadow" }
+kodai-tools = { path = "../kodai-tools" }
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
