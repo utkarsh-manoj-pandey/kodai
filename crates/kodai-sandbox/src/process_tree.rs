@@ -174,7 +174,21 @@ pub fn spawn_in_process_tree(cmd: &mut Command) -> io::Result<ManagedChild> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn terminates_process_tree_on_windows() {
+        use super::*;
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"]);
+        let mut managed = spawn_in_process_tree(&mut cmd).expect("spawn cmd under job");
+        std::thread::sleep(Duration::from_millis(100));
+        managed
+            .terminate_tree(Duration::from_millis(200))
+            .expect("terminate job tree");
+    }
 
     #[cfg(unix)]
     #[test]
