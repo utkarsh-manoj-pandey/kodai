@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::StreamExt;
 use kodai_ledger::{AuditEventKind, AuditLog};
 use kodai_providers::{
-    CompletionRequest, LlmProvider, Message, ProviderError, Role, StreamEvent, ToolCall,
+    CompletionRequest, Grammar, LlmProvider, Message, ProviderError, Role, StreamEvent, ToolCall,
 };
 use kodai_safety::{
     decide, ActionRequest, AutonomyMode, Budget, BudgetUsage, Decision, LoopDetector, PolicyCtx,
@@ -21,7 +21,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Mode;
-use crate::prompt::{build_stable_system_prompt, wrap_untrusted_data};
+use crate::prompt::{build_stable_system_prompt, build_tool_call_json_schema, wrap_untrusted_data};
 use crate::session::{SessionRecord, SessionStore};
 
 /// Maximum consecutive tool-argument repair retries before aborting.
@@ -201,7 +201,15 @@ impl<'a> AgentLoop<'a> {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let native_tools = self.provider.capabilities().supports_native_tools;
+        let caps = self.provider.capabilities();
+        let native_tools = caps.supports_native_tools;
+        let grammar_schema = if !native_tools && caps.supports_grammar {
+            Some(Grammar::JsonSchema(build_tool_call_json_schema(
+                &self.tools.names(),
+            )))
+        } else {
+            None
+        };
         let sys_prompt =
             build_stable_system_prompt(&cfg.workspace, cfg.mode, &self.tools.names(), native_tools);
 
@@ -269,6 +277,7 @@ impl<'a> AgentLoop<'a> {
                 } else {
                     None
                 },
+                grammar: grammar_schema.clone(),
                 cancellation: cfg.cancellation.clone(),
                 ..CompletionRequest::default()
             };
@@ -848,5 +857,80 @@ mod tests {
         assert!(fs::read_to_string(&f1).expect("r1").contains("old_add"));
         assert!(fs::read_to_string(&f2).expect("r2").contains("old_add"));
         assert!(fs::read_to_string(&f3).expect("r3").contains("old_add"));
+    }
+
+    #[tokio::test]
+    async fn agent_uses_json_schema_grammar_when_profile_prefers_grammar() {
+        use kodai_providers::{CapabilityProfile, CompletionStream, HealthStatus, TokenCount};
+        use std::sync::{Arc, Mutex};
+
+        struct GrammarCapturingProvider {
+            seen_grammar: Arc<Mutex<Option<Grammar>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for GrammarCapturingProvider {
+            fn id(&self) -> &str {
+                "local"
+            }
+            fn capabilities(&self) -> &CapabilityProfile {
+                // Static leaked profile in test to verify grammar capability path
+                Box::leak(Box::new(CapabilityProfile {
+                    context_window: 4096,
+                    supports_native_tools: false,
+                    supports_grammar: true,
+                    is_local: true,
+                    model: "qwen-local".to_string(),
+                }))
+            }
+            async fn complete(
+                &self,
+                req: CompletionRequest,
+            ) -> Result<CompletionStream, ProviderError> {
+                *self.seen_grammar.lock().expect("lock") = req.grammar;
+                let evs = vec![
+                    Ok(StreamEvent::TextDelta(
+                        r#"{"tool":"finish","args":{"summary":"done via grammar"}}"#.to_string(),
+                    )),
+                    Ok(StreamEvent::Done {
+                        reason: "stop".to_string(),
+                    }),
+                ];
+                Ok(Box::pin(futures_util::stream::iter(evs)))
+            }
+            async fn count_tokens(&self, text: &str) -> Result<TokenCount, ProviderError> {
+                Ok(kodai_providers::estimate_tokens(text))
+            }
+            async fn health(&self) -> HealthStatus {
+                HealthStatus::Healthy {
+                    detail: "ok".to_string(),
+                }
+            }
+        }
+
+        let tmp = TempDir::new().expect("tempdir");
+        let seen = Arc::new(Mutex::new(None));
+        let provider = GrammarCapturingProvider {
+            seen_grammar: Arc::clone(&seen),
+        };
+        let tools = ToolRegistry::with_builtins();
+        let agent = AgentLoop::new(&provider, &tools, &AutoApproveHandler, None);
+        let outcome = agent
+            .run(
+                &AgentConfig {
+                    workspace: tmp.path().to_path_buf(),
+                    mode: Mode::Ask,
+                    max_steps: 4,
+                    cancellation: CancellationToken::new(),
+                },
+                "finish immediately",
+                None,
+            )
+            .await
+            .expect("run");
+        assert!(outcome.finished);
+        assert_eq!(outcome.summary, "done via grammar");
+        let g = seen.lock().expect("lock").clone().expect("grammar passed");
+        assert!(matches!(g, Grammar::JsonSchema(_)));
     }
 }

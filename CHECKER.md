@@ -5,10 +5,10 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-11-28 20:16 UTC
-- **Git Branch / Commit:** `main` @ `8ee6dbd` (uncommitted changes: 30)
-- **Current Milestone:** M03 (ready to start; M02 DONE with gaps)
-- **Milestones Completed:** 3 / 14
+- **Last Checked:** 2026-12-12 19:37 UTC
+- **Git Branch / Commit:** `main` @ `a090011` (uncommitted changes: 38)
+- **Current Milestone:** M04 (ready to start; M03 DONE with gaps)
+- **Milestones Completed:** 4 / 14
 - **Kodai Originals Completed:** 0 / 25
 
 ---
@@ -33,7 +33,7 @@
 | M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
 | M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
 | M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse 300+/10k fuzz-smoke/audit/process-tree) passes; Windows Job Objects/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
-| M03 | Local inference (managed engine) | TODO |  |  |
+| M03 | Local inference (managed engine) | DONE (with gaps) | 2026-12-13 | Fake-engine supervisor/provider, manifest/zip-slip/resume, `llama-server --help` flag check, GGUF parser, SQLite registry, memory math, grammar tool calling, and `doctor --gpu` pass; real GGUF pull/run, Vulkan/Metal GPU, Windows/macOS orphan tests, and `engines.json` release checksum pinning in `docs/MANUAL_TESTS.md` |
 | M04 | Small-model quality | TODO |  |  |
 | M05 | RAM Governor + Hibernate + memory CI | TODO |  |  |
 | M06 | OS sandbox | TODO |  |  |
@@ -60,7 +60,7 @@
 | K7 | Shadow Workspace | M08 | TODO |
 | K8 | Flight Recorder | M12 | TODO |
 | K9 | Hibernate (KV snapshots, idle unload) | M05 | TODO |
-| K10 | Universal GPU Mesh | M03 / M10 | TODO |
+| K10 | Universal GPU Mesh | M03 / M10 | IN PROGRESS |
 | K11 | Blast-Radius Preview | M07 / M08 | TODO |
 | K12 | Lesson Ledger | M11 | TODO |
 | K13 | Run Contract | M08 | TODO |
@@ -83,6 +83,8 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-12 19:37 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Routine App Updates |
+| 2026-12-12 19:36 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Completed M03: local inference engine, hardware detection, and model manager |
 | 2026-11-28 20:16 UTC | `8ee6dbd` | M03 (ready to start; M02 DONE with gaps) | NEW UPDATES |
 | 2026-11-28 20:02 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | NEW UPDATES |
 | 2026-11-28 20:01 UTC | `b1faded` | M02 (ready to start; M01 DONE with gaps) | Completed M01: provider layer, tools, checkpoints, agent loop, and CLI run/undo/session |

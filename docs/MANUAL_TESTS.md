@@ -32,3 +32,33 @@ Items that require local GPUs, live LLM servers, or external cloud accounts are 
   1. `cargo fuzz run cmdparse_fuzz -- -max_total_time=60`
   2. `cargo fuzz run paths_fuzz -- -max_total_time=60`
 - **Status:** `NEEDS HUMAN TEST`
+
+## M03-ENGINE-01: Real 3B–7B GGUF Pull + Offline `kodai run --provider local` (Linux/macOS/Windows)
+- **Prerequisite:** Real `llama-server` binary (system PATH or installed via verified manifest) and network access for initial model pull.
+- **Steps:**
+  1. `kodai models pull Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M` (confirm size prompt).
+  2. `kodai models info qwen2.5-coder-3b-instruct-q4_k_m` and `kodai models recommend qwen2.5-coder-3b-instruct-q4_k_m`.
+  3. Disable network / go offline, then run `kodai run "Explain src/main.rs" --provider local --mode plan` on Linux, macOS, and Windows.
+- **Status:** `NEEDS HUMAN TEST`
+
+## M03-GPU-01: Vulkan / Metal Acceleration & `kodai tune`
+- **Prerequisite:** Host with Vulkan-capable GPU (AMD/Intel/NVIDIA on Linux/Windows) or Apple Silicon macOS (Metal), and `llama-server` built with Vulkan/Metal.
+- **Steps:**
+  1. `kodai doctor --gpu` → verify non-software GPU device is listed and `recommended_backend` is `vulkan` (or `metal`).
+  2. `kodai tune --model <id>` → verify `pp tok/s`, `tg tok/s`, and `backend_profile.json` written.
+  3. Record hardware, OS, backend, model, `pp tok/s`, `tg tok/s` in `instructions/README/docs/GPU_BACKEND_MATRIX.md` and `instructions/README/PROGRESS.md`.
+- **Status:** `NEEDS HUMAN TEST`
+
+## M03-ORPHAN-01: Managed Sidecar Termination on Exit / Interrupt (Windows/macOS/Linux)
+- **Prerequisite:** Running `kodai run ... --provider local` on each Tier-1 OS.
+- **Steps:**
+  1. Start `kodai run "List files" --provider local` and interrupt with `Ctrl+C` (or wait for normal exit).
+  2. Verify via `ps` / `pgrep llama-server` (Unix) or Task Manager / `Get-Process llama-server` (Windows) that zero orphan `llama-server` processes remain.
+- **Status:** `NEEDS HUMAN TEST`
+
+## M03-MANIFEST-01: Pin Real `engines.json` Checksums & Test `kodai engine install`
+- **Prerequisite:** Network access and official `ggml-org/llama.cpp` release checksums for the pinned build tag.
+- **Steps:**
+  1. Populate real SHA-256 digests and asset sizes in `crates/kodai-engine/assets/engines.json`.
+  2. Run `kodai engine install cpu` (and `vulkan` / `metal`) on Linux, macOS, and Windows and verify `kodai doctor --gpu`.
+- **Status:** `NEEDS HUMAN TEST`

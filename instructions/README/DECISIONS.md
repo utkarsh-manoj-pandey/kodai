@@ -81,6 +81,21 @@
 **Decision.** Use `sha2::Sha256` (already in workspace `Cargo.toml`) for `audit.jsonl` record chaining (`sha256(prev_hash || canonical_json)`) and `.kodai/approvals.toml` integrity hashes (superseding BLAKE3 in ADR-010).
 **Consequences.** Zero new dependencies and reproducible offline builds; `kodai audit verify` detects bit flips, line deletions, and truncation.
 
+## ADR-019: Pre-validated OS archive extraction (`tar`/`unzip`) for engine assets — Accepted — 2026-12-13
+**Context.** `kodai-engine` needs to unpack `.tar.gz`, `.tar`, and `.zip` prebuilt `llama.cpp` archives with strict zip-slip and symlink-escape protection without adding unlisted third-party compression crates.
+**Decision.** Inspect `.zip` Local/Central Directory headers and `.tar` headers in pure Rust (and `tar -tvf`/`unzip -Z -l` listings for `.tar.gz`) to reject `..`, absolute paths, Windows drive prefixes, backslashes, NUL bytes, and symlinks/hardlinks *before* invoking OS `tar`/`unzip` into a staging directory.
+**Consequences.** Zero new unlisted dependencies and minimal binary size growth; requires `tar` (and `unzip` for `.zip` on Linux) on PATH, easily swappable behind `kodai_engine::installer::unpack_archive` if pure-Rust crates (`flate2`/`tar`/`zip`) are added later.
+
+## ADR-020: Pin `EngineFlags` to verified `llama-server` `b12110` CLI surface — Accepted — 2026-12-13
+**Context.** `llama.cpp` server flags evolve across releases; hard-coding unverified flags risks silent startup failures.
+**Decision.** Pin `EngineFlags` to flags verified directly against `llama-server --help` (`0.9.0-dev` build `b12110`: `--model`, `--host`, `--port`, `--api-key`, `--ctx-size`, `--n-gpu-layers`, `--cache-type-k`, `--cache-type-v`, `--threads`, `--batch-size`, `--device`, `--list-devices`, `--load-mode`, `--cache-prompt`, `--slot-save-path`, `--jinja`, `--parallel`, `--offline`, `--no-webui`) and verify them at runtime in `kodai doctor` (`EngineProbe`).
+**Consequences.** Flag drift is detected immediately by `kodai doctor` and unit tests; embedded `engines.json` leaves unverified remote asset checksums as `pending-release-pin` until pinned by a release build, while allowing `KODAI_ENGINE_MANIFEST` overrides and system `llama-server` fallback.
+
+## ADR-021: Bounded pure-Rust GGUF reader + `rusqlite` bundled global model DB — Accepted — 2026-12-13
+**Context.** `kodai-models` must inspect untrusted `.gguf` metadata without loading weights or risking OOM on malformed headers, and persist model records in SQLite (`16_data_model.md`).
+**Decision.** Implement a streaming pure-Rust GGUF v1–v3 parser capped at `MAX_HEADER_BYTES` (16 MiB), `MAX_KV_ENTRIES` (16,384), `MAX_STRING_BYTES` (1 MiB), and `MAX_ARRAY_LEN` (65,536), paired with `rusqlite` (0.40, `bundled` feature, WAL mode, `PRAGMA cache_size = -2000`) for `<data>/kodai.db`.
+**Consequences.** Corrupt/malicious GGUFs fail fast with minimal memory allocation, and `kodai.db` stays small (~2 MiB cache) across all Tier-1 OSes; release binary size increases to ~6.3 MiB due to bundled SQLite (accepted in ADR-005).
+
 ---
 
 ## Template

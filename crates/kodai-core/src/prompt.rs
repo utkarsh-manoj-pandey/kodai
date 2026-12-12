@@ -6,6 +6,26 @@ use std::path::Path;
 
 use crate::config::Mode;
 
+/// Build a strict JSON Schema constraining a single tool call `{"tool": ..., "args": {...}}`.
+#[must_use]
+pub fn build_tool_call_json_schema(tool_names: &[String]) -> String {
+    serde_json::json!({
+        "type": "object",
+        "required": ["tool", "args"],
+        "additionalProperties": false,
+        "properties": {
+            "tool": {
+                "type": "string",
+                "enum": tool_names
+            },
+            "args": {
+                "type": "object"
+            }
+        }
+    })
+    .to_string()
+}
+
 /// Build the byte-stable system prompt prefix (no timestamps, counters, or random IDs).
 #[must_use]
 pub fn build_stable_system_prompt(

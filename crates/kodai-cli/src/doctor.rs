@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use kodai_core::{CliOverrides, EnvOverrides, Paths};
+use kodai_engine::{
+    probe_hardware, recommend_backend, BackendKind, EngineFlags, EngineManager, HardwareReport,
+};
 use kodai_providers::{HealthStatus, LlmProvider, OpenAiCompatConfig, OpenAiCompatProvider};
 use serde::Serialize;
 use sysinfo::System;
@@ -45,6 +48,8 @@ pub struct ProbeCtx {
     pub workspace: Option<PathBuf>,
     /// Whether to probe configured provider endpoints (opt-in network call).
     pub check_providers: bool,
+    /// Whether to print detailed GPU / backend diagnostics (`--gpu`).
+    pub check_gpu: bool,
 }
 
 /// Trait implemented by every `kodai doctor` diagnostic probe.
@@ -62,6 +67,20 @@ pub struct DoctorReport {
     pub version: String,
     /// Individual probe results.
     pub probes: Vec<ProbeResult>,
+    /// Optional detailed GPU/hardware report (`--gpu`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuSummary>,
+}
+
+/// Detailed GPU hardware + backend recommendation summary (`kodai doctor --gpu`).
+#[derive(Debug, Clone, Serialize)]
+pub struct GpuSummary {
+    /// Probed hardware devices, RAM/CPU, and GPU doctor rules.
+    pub hardware: HardwareReport,
+    /// Installed managed backends.
+    pub installed_backends: Vec<BackendKind>,
+    /// Recommended backend.
+    pub recommended_backend: BackendKind,
 }
 
 impl DoctorReport {
@@ -72,7 +91,7 @@ impl DoctorReport {
     }
 }
 
-/// Run all registered M00/M01 probes.
+/// Run all registered M00-M03 probes.
 #[must_use]
 pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
     let probes: Vec<Box<dyn Probe>> = vec![
@@ -81,6 +100,8 @@ pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
         Box::new(GitProbe),
         Box::new(RamProbe),
         Box::new(CpuProbe),
+        Box::new(EngineProbe),
+        Box::new(GpuProbe),
         Box::new(ConfigProbe),
         Box::new(WritableDirsProbe),
     ];
@@ -89,9 +110,34 @@ pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
     if ctx.check_providers {
         results.push(probe_default_provider(ctx).await);
     }
+    let gpu = if ctx.check_gpu {
+        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
+        let engine_bin = mgr.resolve_engine(None, true).ok().map(|r| r.binary);
+        let hardware = probe_hardware(engine_bin.as_deref());
+        let installed_backends = mgr
+            .load_registry()
+            .map(|r| {
+                r.installed
+                    .into_iter()
+                    .map(|e| e.backend)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let recommended_backend =
+            recommend_backend(&hardware.devices, &installed_backends, std::env::consts::OS);
+        Some(GpuSummary {
+            hardware,
+            installed_backends,
+            recommended_backend,
+        })
+    } else {
+        None
+    };
+
     DoctorReport {
         version: crate::version_string(),
         probes: results,
+        gpu,
     }
 }
 
@@ -153,6 +199,44 @@ pub fn print_human(report: &DoctorReport) {
         println!("{tag:<13} {:<16} {}", p.name, p.detail);
         if let Some(fix) = &p.fix {
             println!("              fix: {fix}");
+        }
+    }
+    if let Some(gpu) = &report.gpu {
+        println!("\nGPU & Backend Details");
+        println!("{}", "-".repeat(56));
+        println!("Recommended backend: {}", gpu.recommended_backend);
+        println!(
+            "Installed backends:  {}",
+            if gpu.installed_backends.is_empty() {
+                "none (system PATH fallback if available)".to_string()
+            } else {
+                gpu.installed_backends
+                    .iter()
+                    .map(|b| b.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        );
+        if gpu.hardware.devices.is_empty() {
+            println!("Detected devices:    (none)");
+        } else {
+            for dev in &gpu.hardware.devices {
+                let vram = match (dev.vram_total_mb, dev.vram_free_mb) {
+                    (Some(t), Some(f)) => format!(" ({f} / {t} MiB free)"),
+                    (Some(t), None) => format!(" ({t} MiB)"),
+                    _ => String::new(),
+                };
+                let sw = if dev.is_software {
+                    " [software renderer]"
+                } else {
+                    ""
+                };
+                println!("  - {}: {}{vram}{sw}", dev.backend, dev.name);
+            }
+        }
+        for diag in &gpu.hardware.diagnostics {
+            println!("Diagnostic [{}]: {}", diag.id, diag.cause);
+            println!("  fix: {}", diag.fix);
         }
     }
 }
@@ -359,6 +443,81 @@ impl Probe for WritableDirsProbe {
             status: ProbeStatus::Ok,
             detail: format!("all core dirs writable (portable={})", ctx.paths.portable),
             fix: None,
+        }
+    }
+}
+
+struct EngineProbe;
+impl Probe for EngineProbe {
+    fn name(&self) -> &'static str {
+        "engine"
+    }
+
+    fn run(&self, ctx: &ProbeCtx) -> ProbeResult {
+        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
+        match mgr.resolve_engine(None, true) {
+            Ok(resolved) => match EngineFlags::verify_help(&resolved.binary) {
+                Ok(flags) => ProbeResult {
+                    name: self.name(),
+                    status: ProbeStatus::Ok,
+                    detail: format!(
+                        "{} ({}, {}, {} flags verified)",
+                        resolved.binary.display(),
+                        if resolved.managed { "managed" } else { "system" },
+                        resolved.version,
+                        flags.len()
+                    ),
+                    fix: None,
+                },
+                Err(err) => ProbeResult {
+                    name: self.name(),
+                    status: ProbeStatus::Fail,
+                    detail: err.to_string(),
+                    fix: Some("Run `kodai engine install cpu` to install a pinned engine build.".to_string()),
+                },
+            },
+            Err(_) => ProbeResult {
+                name: self.name(),
+                status: ProbeStatus::Warn,
+                detail: "no managed engine or `llama-server` on PATH".to_string(),
+                fix: Some("Run `kodai engine install cpu` (or `vulkan` / `metal`) or install `llama-server`.".to_string()),
+            },
+        }
+    }
+}
+
+struct GpuProbe;
+impl Probe for GpuProbe {
+    fn name(&self) -> &'static str {
+        "gpu"
+    }
+
+    fn run(&self, ctx: &ProbeCtx) -> ProbeResult {
+        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
+        let engine_bin = mgr.resolve_engine(None, true).ok().map(|r| r.binary);
+        let hw = probe_hardware(engine_bin.as_deref());
+        let installed: Vec<BackendKind> = mgr
+            .load_registry()
+            .map(|r| r.installed.into_iter().map(|e| e.backend).collect())
+            .unwrap_or_default();
+        let rec = recommend_backend(&hw.devices, &installed, std::env::consts::OS);
+        let hw_gpu_count = hw.devices.iter().filter(|d| !d.is_software).count();
+        let detail = if hw_gpu_count > 0 {
+            format!("{hw_gpu_count} accelerated device(s) detected; recommended backend: {rec}")
+        } else {
+            format!("no accelerated GPU device detected; using {rec} fallback")
+        };
+        let fix = hw.diagnostics.first().map(|d| d.fix.clone());
+        let status = if hw.diagnostics.is_empty() || hw_gpu_count > 0 {
+            ProbeStatus::Ok
+        } else {
+            ProbeStatus::Warn
+        };
+        ProbeResult {
+            name: self.name(),
+            status,
+            detail,
+            fix,
         }
     }
 }

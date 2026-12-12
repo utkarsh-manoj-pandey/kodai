@@ -1,0 +1,71 @@
+# GPU Doctor signature-to-remediation rules.
+# Mirrors instructions/README/docs/GPU_BACKEND_MATRIX.md §3.
+
+[[rule]]
+id = "vulkan_missing"
+signatures = ["no Vulkan", "vkEnumeratePhysicalDevices", "ERROR_INITIALIZATION_FAILED"]
+cause = "Missing or outdated Vulkan driver or ICD."
+linux_fix = "Install your GPU's Vulkan driver (mesa-vulkan-drivers for AMD/Intel, NVIDIA proprietary driver for NVIDIA) and vulkan-tools; verify with `vulkaninfo --summary`."
+windows_fix = "Update the GPU driver from your vendor's official site."
+macos_fix = "Vulkan is not native on macOS; Kodai uses Metal (`kodai engine use metal`)."
+default_fix = "Install or update a working Vulkan driver, or switch to CPU (`kodai engine use cpu`)."
+
+[[rule]]
+id = "cuda_driver_insufficient"
+signatures = ["CUDA driver version is insufficient", "cudart"]
+cause = "NVIDIA driver is too old or CUDA runtime libraries are missing."
+default_fix = "Update the NVIDIA driver, install the matching CUDA runtime libraries, or switch to Vulkan (`kodai engine use vulkan`)."
+
+[[rule]]
+id = "vram_oom"
+signatures = ["out of memory", "cudaMalloc failed", "ErrorOutOfDeviceMemory", "ggml_vulkan: out of memory"]
+cause = "Insufficient VRAM for the model weights and KV cache."
+default_fix = "Lower GPU layers (`engine.gpu_layers`), reduce context size (`engine.context_size`), use a smaller quant, or quantize the KV cache (`engine.kv_cache_type = \"q8_0\"`)."
+
+[[rule]]
+id = "hip_arch_unsupported"
+signatures = ["HIP error", "hipErrorNoBinaryForGpu", "invalid device function"]
+cause = "GPU architecture is not supported by this ROCm/HIP build."
+default_fix = "Use the Vulkan backend instead (`kodai engine use vulkan`)."
+
+[[rule]]
+id = "rocm_runtime_missing"
+signatures = ["libamdhip64", "hipblas"]
+cause = "ROCm runtime libraries are missing."
+default_fix = "Install ROCm runtime packages for your distro, or use Vulkan (`kodai engine use vulkan`)."
+
+[[rule]]
+id = "sycl_runtime_missing"
+signatures = ["sycl", "level_zero"]
+cause = "Intel oneAPI / Level Zero runtime is missing."
+default_fix = "Install the Intel GPU compute / oneAPI runtime, or use Vulkan (`kodai engine use vulkan`)."
+
+[[rule]]
+id = "windows_missing_dll"
+signatures = ["DLL not found", "vulkan-1.dll", "cudart64_"]
+cause = "Required GPU runtime DLL is missing on PATH."
+default_fix = "Install/update the GPU driver and reinstall the engine backend (`kodai engine install <backend>`)."
+
+[[rule]]
+id = "metal_device_failed"
+signatures = ["Metal: failed to create device", "MTLCreateSystemDefaultDevice"]
+cause = "Metal GPU device unavailable (often inside a VM or unsupported macOS)."
+default_fix = "Use the CPU backend (`kodai engine use cpu`) or run natively on Apple hardware."
+
+[[rule]]
+id = "cpu_sigill"
+signatures = ["SIGILL", "illegal instruction"]
+cause = "Engine binary was built for CPU instructions not supported by this host."
+default_fix = "Install a compatible CPU build (`kodai engine install cpu`) or use a local binary built for this CPU."
+
+[[rule]]
+id = "software_vulkan"
+signatures = ["llvmpipe", "lavapipe", "SwiftShader", "Microsoft Basic Render"]
+cause = "Software renderer detected instead of hardware GPU acceleration."
+default_fix = "Install a real GPU driver or use the CPU backend (`kodai engine use cpu`), which is usually faster than software Vulkan."
+
+[[rule]]
+id = "device_reset_tdr"
+signatures = ["TDR", "VK_ERROR_DEVICE_LOST", "device lost"]
+cause = "GPU thermal reset or driver watchdog timeout (TDR)."
+default_fix = "Lower GPU layers/batch size and update the GPU driver; Kodai will fail over automatically."

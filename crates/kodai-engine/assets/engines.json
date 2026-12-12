@@ -1,0 +1,170 @@
+{
+  "pinned_version": "b12110",
+  "assets": [
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "vulkan",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-vulkan-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-cuda-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "hip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-rocm-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "sycl",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-sycl-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "aarch64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-arm64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "linux",
+      "arch": "aarch64",
+      "backend": "vulkan",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-vulkan-arm64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "macos",
+      "arch": "aarch64",
+      "backend": "metal",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-macos-arm64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "macos",
+      "arch": "aarch64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-macos-arm64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "macos",
+      "arch": "x86_64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-macos-x64.tar.gz",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "tar_gz",
+      "binaries": ["llama-server", "llama-cli"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-cpu-x64.zip",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "zip",
+      "binaries": ["llama-server.exe", "llama-cli.exe"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "vulkan",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-vulkan-x64.zip",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "zip",
+      "binaries": ["llama-server.exe", "llama-cli.exe"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-cuda-12.4-x64.zip",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "zip",
+      "binaries": ["llama-server.exe", "llama-cli.exe"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "sycl",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-sycl-x64.zip",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "zip",
+      "binaries": ["llama-server.exe", "llama-cli.exe"]
+    },
+    {
+      "engine_version": "b12110",
+      "os": "windows",
+      "arch": "aarch64",
+      "backend": "cpu",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-cpu-arm64.zip",
+      "sha256": "pending-release-pin",
+      "size_bytes": 0,
+      "archive_format": "zip",
+      "binaries": ["llama-server.exe", "llama-cli.exe"]
+    }
+  ]
+}

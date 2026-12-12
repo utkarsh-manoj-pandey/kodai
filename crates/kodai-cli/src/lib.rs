@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod doctor;
+pub mod local_cmds;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -131,7 +132,7 @@ pub enum Command {
         #[command(subcommand)]
         action: SessionAction,
     },
-    /// Diagnose environment, OS, RAM, CPU, git, config, and directories.
+    /// Diagnose environment, OS, RAM, CPU, GPU, engine, git, config, and directories.
     Doctor {
         /// Output diagnostics as JSON.
         #[arg(long)]
@@ -139,6 +140,30 @@ pub enum Command {
         /// Also probe configured LLM provider endpoints (opt-in network check).
         #[arg(long)]
         providers: bool,
+        /// Show detailed GPU devices, installed backends, and fix hints.
+        #[arg(long)]
+        gpu: bool,
+    },
+    /// Manage local inference engine binaries and backends (`cpu`, `vulkan`, `metal`, ...).
+    Engine {
+        /// Engine sub-action.
+        #[command(subcommand)]
+        action: EngineAction,
+    },
+    /// Manage local GGUF models (pull, list, remove, inspect, gc, recommend).
+    Models {
+        /// Models sub-action.
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+    /// Benchmark installed backends on this machine and store `backend_profile.json`.
+    Tune {
+        /// Model ID or GGUF path to benchmark with.
+        #[arg(long)]
+        model: Option<String>,
+        /// Output profile as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect and validate Kodai configuration.
     Config {
@@ -157,6 +182,102 @@ pub enum Command {
     /// Print version information.
     #[command(hide = true)]
     Version,
+}
+
+/// Subcommands under `kodai engine`.
+#[derive(Debug, Subcommand)]
+pub enum EngineAction {
+    /// List supported, installed, and active engine backends.
+    List {
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, checksum-verify, and install a prebuilt engine backend.
+    Install {
+        /// Backend name (`cpu`, `vulkan`, `metal`).
+        backend: String,
+    },
+    /// Remove an installed engine backend.
+    Remove {
+        /// Backend name.
+        backend: String,
+        /// Optional specific version tag.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Select the active engine backend.
+    Use {
+        /// Backend name.
+        backend: String,
+    },
+    /// Benchmark installed backends (alias for `kodai tune`).
+    Bench {
+        /// Optional model ID or path.
+        #[arg(long)]
+        model: Option<String>,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Subcommands under `kodai models`.
+#[derive(Debug, Subcommand)]
+pub enum ModelsAction {
+    /// Pull a GGUF model from Hugging Face (`<owner>/<repo>[:quant]`) or URL.
+    Pull {
+        /// Hugging Face `<owner>/<repo>[:quant]` or `http(s)://...` URL.
+        spec: String,
+        /// Confirm download non-interactively after size preflight.
+        #[arg(long)]
+        yes: bool,
+        /// Optional expected SHA-256 hex checksum.
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// List registered local models.
+    List {
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a model from the local registry (and delete its file by default).
+    Rm {
+        /// Model ID.
+        id: String,
+        /// Keep the `.gguf` file on disk and only remove the registry entry.
+        #[arg(long)]
+        keep_file: bool,
+    },
+    /// Inspect GGUF header metadata for a local model.
+    Info {
+        /// Model ID or `.gguf` file path.
+        id_or_path: String,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Garbage-collect missing or stale local models.
+    Gc {
+        /// Number of most-recent models to keep.
+        #[arg(long, default_value_t = 3)]
+        keep: usize,
+        /// Remove unused models older than N days (beyond `--keep`).
+        #[arg(long)]
+        max_age_days: Option<u64>,
+        /// Preview without deleting.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Recommend context size, GPU layers, and KV cache type for this machine.
+    Recommend {
+        /// Model ID or `.gguf` file path.
+        id_or_path: String,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Subcommands under `kodai audit`.
@@ -285,11 +406,16 @@ pub async fn run(cli: Cli) -> Result<i32> {
         Some(Command::Session { action }) => {
             run_session_action(action, &paths, workspace.as_deref(), cli.portable).await
         }
-        Some(Command::Doctor { json, providers }) => {
+        Some(Command::Doctor {
+            json,
+            providers,
+            gpu,
+        }) => {
             let ctx = doctor::ProbeCtx {
                 paths,
                 workspace,
                 check_providers: providers,
+                check_gpu: gpu,
             };
             let report = doctor::run_all(&ctx).await;
             if json {
@@ -298,6 +424,11 @@ pub async fn run(cli: Cli) -> Result<i32> {
                 doctor::print_human(&report);
             }
             Ok(if report.has_failures() { 1 } else { 0 })
+        }
+        Some(Command::Engine { action }) => local_cmds::run_engine_action(action, &paths).await,
+        Some(Command::Models { action }) => local_cmds::run_models_action(action, &paths).await,
+        Some(Command::Tune { model, json }) => {
+            local_cmds::run_tune(&paths, model.as_deref(), json).await
         }
         Some(Command::Config { action }) => {
             run_config_action(action, &paths, workspace.as_deref(), cli.portable)
@@ -341,10 +472,6 @@ async fn run_task(
     json_out: bool,
     prior_messages: Option<Vec<kodai_providers::Message>>,
 ) -> Result<i32> {
-    let provider = build_provider(cfg, provider_name, model_override)?;
-    let tools = ToolRegistry::with_builtins();
-    let sessions = SessionStore::new(&paths.data);
-
     let approval: Box<dyn ApprovalHandler> = if let Some(policy_path) = yes_policy {
         let content = std::fs::read_to_string(policy_path)?;
         if content.trim().eq_ignore_ascii_case("allow_all") {
@@ -360,6 +487,32 @@ async fn run_task(
     } else {
         Box::new(DenyAllHandler)
     };
+
+    let selected_key = provider_name.unwrap_or(&cfg.routing.default);
+    let is_local_managed = cfg
+        .providers
+        .get(selected_key)
+        .map(|p| p.provider_type == "local-engine")
+        .unwrap_or_else(|| selected_key == "local" && cfg.engine.mode == "managed");
+    if is_local_managed && cfg.engine.mode == "managed" {
+        return local_cmds::run_local_engine_task(
+            paths,
+            workspace,
+            cfg,
+            task,
+            model_override,
+            max_steps_override,
+            mode_override,
+            approval.as_ref(),
+            json_out,
+            prior_messages,
+        )
+        .await;
+    }
+
+    let provider = build_provider(cfg, provider_name, model_override)?;
+    let tools = ToolRegistry::with_builtins();
+    let sessions = SessionStore::new(&paths.data);
 
     let audit_dir = paths.state.join("audit");
     let audit_log = AuditLog::open(&audit_dir).ok();
