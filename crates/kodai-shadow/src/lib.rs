@@ -505,6 +505,7 @@ mod tests {
         run_git(&["init"]);
         run_git(&["config", "user.email", "test@example.com"]);
         run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.autocrlf", "false"]);
 
         let tracked = tmp.path().join("lib.rs");
         fs::write(&tracked, "v1\n").expect("write");

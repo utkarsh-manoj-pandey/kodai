@@ -5,8 +5,8 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-12 19:56 UTC
-- **Git Branch / Commit:** `main` @ `f2c01fa` (uncommitted changes: 10)
+- **Last Checked:** 2026-12-12 20:05 UTC
+- **Git Branch / Commit:** `main` @ `3cae6f3` (uncommitted changes: 1)
 - **Current Milestone:** M04 (ready to start; M03 DONE with gaps)
 - **Milestones Completed:** 4 / 14
 - **Kodai Originals Completed:** 0 / 25
@@ -83,6 +83,7 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-12 20:05 UTC | `3cae6f3` | M04 (ready to start; M03 DONE with gaps) | Fix Windows git core.autocrlf test in kodai-shadow |
 | 2026-12-12 19:56 UTC | `f2c01fa` | M04 (ready to start; M03 DONE with gaps) | Fix Windows Job Object build, cargo-deny advisories/licenses, and git author tracking |
 | 2026-12-12 19:37 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Routine App Updates |
 | 2026-12-12 19:36 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Completed M03: local inference engine, hardware detection, and model manager |
