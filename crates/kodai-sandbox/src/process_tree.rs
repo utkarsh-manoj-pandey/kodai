@@ -52,7 +52,7 @@ impl ManagedChild {
         #[cfg(windows)]
         {
             let _ = grace;
-            if !self.job_handle.is_null() {
+            if self.job_handle != 0 {
                 // SAFETY: `job_handle` is a valid Job Object handle owned by `ManagedChild`.
                 #[allow(unsafe_code)]
                 unsafe {
@@ -81,13 +81,13 @@ impl ManagedChild {
 #[cfg(windows)]
 impl Drop for ManagedChild {
     fn drop(&mut self) {
-        if !self.job_handle.is_null() {
+        if self.job_handle != 0 {
             // SAFETY: `job_handle` was created by `CreateJobObjectW` and is closed once on drop.
             #[allow(unsafe_code)]
             unsafe {
                 windows_sys::Win32::Foundation::CloseHandle(self.job_handle);
             }
-            self.job_handle = std::ptr::null_mut();
+            self.job_handle = 0;
         }
     }
 }
@@ -116,7 +116,7 @@ pub fn spawn_in_process_tree(cmd: &mut Command) -> io::Result<ManagedChild> {
         // SAFETY: Creating an anonymous Job Object with null security/name pointers.
         #[allow(unsafe_code)]
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
+        if job == 0 {
             return Err(io::Error::last_os_error());
         }
 
@@ -130,7 +130,7 @@ pub fn spawn_in_process_tree(cmd: &mut Command) -> io::Result<ManagedChild> {
             SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
+                std::ptr::addr_of!(info).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         };

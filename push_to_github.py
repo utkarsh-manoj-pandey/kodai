@@ -213,8 +213,31 @@ def has_pending_changes() -> bool:
     return bool(res.stdout.strip())
 
 
+def check_git_author_email() -> None:
+    """Warn if git user.email is unset or a local placeholder (GitHub won't record contributions)."""
+    res = run(["git", "config", "--get", "user.email"], capture=True, check=False)
+    email = res.stdout.strip()
+    if not email or email.endswith("@local.kodai") or email.endswith(".local"):
+        print(
+            f"\n[WARN] Current git user.email is '{email or '<unset>'}'.\n"
+            "       GitHub only records contributions when commit email matches a verified\n"
+            "       email on your GitHub account.\n"
+            "       Fix with: git config user.email \"<your-github-email>\"\n"
+        )
+
+
+def untrack_target_if_present() -> None:
+    """Ensure Cargo build artifacts under target/ are not tracked by git."""
+    res = run(["git", "ls-files", "target"], capture=True, check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        print("Removing tracked build artifacts under target/ from git index...")
+        run(["git", "rm", "-r", "--cached", "--quiet", "target"], check=False)
+
+
 def push_once(message: str) -> bool:
     """Update CHECKER.md, stage all changes, commit, and push to origin."""
+    check_git_author_email()
+    untrack_target_if_present()
     update_checker(message)
 
     if not has_pending_changes():

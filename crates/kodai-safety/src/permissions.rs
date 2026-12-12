@@ -345,17 +345,17 @@ pub fn decide(req: &ActionRequest, ctx: &PolicyCtx) -> Decision {
         let spec = rule.specificity();
         match rule.decision {
             RuleDecision::Deny => {
-                if best_deny.map_or(true, |(s, _)| spec > s) {
+                if best_deny.is_none_or(|(s, _)| spec > s) {
                     best_deny = Some((spec, rule));
                 }
             }
             RuleDecision::Ask => {
-                if best_ask.map_or(true, |(s, _)| spec > s) {
+                if best_ask.is_none_or(|(s, _)| spec > s) {
                     best_ask = Some((spec, rule));
                 }
             }
             RuleDecision::Allow => {
-                if best_allow.map_or(true, |(s, _)| spec > s) {
+                if best_allow.is_none_or(|(s, _)| spec > s) {
                     best_allow = Some((spec, rule));
                 }
             }

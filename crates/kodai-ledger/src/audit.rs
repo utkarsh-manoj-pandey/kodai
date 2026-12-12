@@ -319,7 +319,7 @@ pub fn read_audit_records(
             let rec: AuditRecord = serde_json::from_str(&line).map_err(|e| AuditError::Codec {
                 message: format!("corrupt record in '{}': {e}", path.display()),
             })?;
-            if since_unix_secs.map_or(true, |s| rec.timestamp_secs >= s) {
+            if since_unix_secs.is_none_or(|s| rec.timestamp_secs >= s) {
                 out.push(rec);
             }
         }

@@ -5,8 +5,8 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-12 19:37 UTC
-- **Git Branch / Commit:** `main` @ `a090011` (uncommitted changes: 38)
+- **Last Checked:** 2026-12-12 19:56 UTC
+- **Git Branch / Commit:** `main` @ `f2c01fa` (uncommitted changes: 10)
 - **Current Milestone:** M04 (ready to start; M03 DONE with gaps)
 - **Milestones Completed:** 4 / 14
 - **Kodai Originals Completed:** 0 / 25
@@ -19,7 +19,7 @@
 |---|---|---|---|
 | Root repo files & CI workflow | `22_repo_layout.md` | **PASS** | All 13/13 root repo files present |
 | All 19 workspace crates present | `22_repo_layout.md` | **PASS** | All 19/19 crates present |
-| `#![forbid(unsafe_code)]` policy | `21_ai_builder_rules.md` | **PENDING / FAIL** | 1 violation(s): kodai-sandbox: missing #![deny(unsafe_code)] |
+| `#![forbid(unsafe_code)]` policy | `21_ai_builder_rules.md` | **PASS** | Verified across 19 crate(s) |
 | No `.unwrap()` in non-test code | `21_ai_builder_rules.md` | **PASS** | 0 .unwrap() calls in non-test code |
 | No `dirs::`/`directories::` outside `Paths` | `M00_workspace_and_ci.md` | **PASS** | No direct directories::/dirs:: usage outside kodai-core/src/paths.rs |
 | MIT License & No Telemetry | `00_START_HERE.md §1` | **PASS** | MIT LICENSE present; no telemetry code |
@@ -83,6 +83,7 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-12 19:56 UTC | `f2c01fa` | M04 (ready to start; M03 DONE with gaps) | Fix Windows Job Object build, cargo-deny advisories/licenses, and git author tracking |
 | 2026-12-12 19:37 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Routine App Updates |
 | 2026-12-12 19:36 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Completed M03: local inference engine, hardware detection, and model manager |
 | 2026-11-28 20:16 UTC | `8ee6dbd` | M03 (ready to start; M02 DONE with gaps) | NEW UPDATES |

@@ -257,7 +257,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
     let trimmed = hex.trim();
-    if trimmed.len() % 2 != 0 || trimmed.is_empty() {
+    if !trimmed.len().is_multiple_of(2) || trimmed.is_empty() {
         return None;
     }
     let mut out = Vec::with_capacity(trimmed.len() / 2);
