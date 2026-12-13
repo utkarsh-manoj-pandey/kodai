@@ -10,3 +10,4 @@ kodai-data/
 Thumbs.db
 .idea/
 .vscode/
+/push_to_github.py

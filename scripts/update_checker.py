@@ -386,8 +386,7 @@ def render_checker_md(
             "## How This System Stays Updated",
             "",
             "1. **Automatic on Milestone Completion:** Run `python3 scripts/update_checker.py --run-cargo --note \"Completed Mxx\"`.",
-            "2. **Automatic on Every GitHub Push:** `push_to_github.py` runs `scripts/update_checker.py` automatically before staging and pushing.",
-            "3. **Automatic Git Hook (optional/local):** `.git/hooks/post-commit` or manual invocation keeps `CHECKER.md` in sync.",
+            "2. **Local Git Hook (optional):** `.git/hooks/post-commit` or manual invocation keeps `CHECKER.md` in sync.",
             "",
         ]
     )

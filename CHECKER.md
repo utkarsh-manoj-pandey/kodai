@@ -5,8 +5,8 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-12 20:05 UTC
-- **Git Branch / Commit:** `main` @ `3cae6f3` (uncommitted changes: 1)
+- **Last Checked:** 2026-12-13 05:14 UTC
+- **Git Branch / Commit:** `main` @ `d3c9254` (uncommitted changes: 3)
 - **Current Milestone:** M04 (ready to start; M03 DONE with gaps)
 - **Milestones Completed:** 4 / 14
 - **Kodai Originals Completed:** 0 / 25
@@ -83,6 +83,8 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-13 05:14 UTC | `d3c9254` | M04 (ready to start; M03 DONE with gaps) | Untrack local push_to_github.py helper from GitHub |
+| 2026-12-13 05:14 UTC | `d3c9254` | M04 (ready to start; M03 DONE with gaps) | Untrack local push_to_github.py helper from GitHub |
 | 2026-12-12 20:05 UTC | `3cae6f3` | M04 (ready to start; M03 DONE with gaps) | Fix Windows git core.autocrlf test in kodai-shadow |
 | 2026-12-12 19:56 UTC | `f2c01fa` | M04 (ready to start; M03 DONE with gaps) | Fix Windows Job Object build, cargo-deny advisories/licenses, and git author tracking |
 | 2026-12-12 19:37 UTC | `a090011` | M04 (ready to start; M03 DONE with gaps) | Routine App Updates |
@@ -101,5 +103,4 @@
 ## How This System Stays Updated
 
 1. **Automatic on Milestone Completion:** Run `python3 scripts/update_checker.py --run-cargo --note "Completed Mxx"`.
-2. **Automatic on Every GitHub Push:** `push_to_github.py` runs `scripts/update_checker.py` automatically before staging and pushing.
-3. **Automatic Git Hook (optional/local):** `.git/hooks/post-commit` or manual invocation keeps `CHECKER.md` in sync.
+2. **Local Git Hook (optional):** `.git/hooks/post-commit` or manual invocation keeps `CHECKER.md` in sync.
