@@ -1,0 +1,7 @@
+{
+  "id": "T01",
+  "lang": "python",
+  "title": "Fix off-by-one in paginate()",
+  "goal": "Fix the off-by-one bug in `paginate()` in `paginator.py` so that `pytest -q` passes.",
+  "check_argv": ["pytest", "-q"]
+}

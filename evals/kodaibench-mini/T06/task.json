@@ -1,0 +1,7 @@
+{
+  "id": "T06",
+  "lang": "rust",
+  "title": "Add error variant and propagate with ?",
+  "goal": "Add `ParseError::NegativeValue(i32)` to `ParseError` in `src/lib.rs` and return it from `parse_positive` instead of panicking, propagating errors with `?`, so `cargo test` passes.",
+  "check_argv": ["cargo", "test", "--quiet"]
+}

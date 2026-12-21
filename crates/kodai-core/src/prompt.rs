@@ -102,6 +102,64 @@ fn neutralize_bidi_and_zw(input: &str) -> String {
     out
 }
 
+/// K9 prefix-disciplined prompt split into a byte-stable cacheable prefix
+/// and a per-turn volatile tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptParts {
+    /// Cacheable prefix (system prompt, tool specs, `KODAI.md`, repo map header).
+    /// Must NEVER contain timestamps, counters, or random IDs.
+    pub stable_prefix: String,
+    /// Per-turn tail (plan step, snippets, compacted history, latest tool outputs).
+    pub volatile_tail: String,
+}
+
+impl PromptParts {
+    /// SHA-256 hex hash of [`Self::stable_prefix`] used as part of K9 [`SnapshotKey`]s.
+    #[must_use]
+    pub fn prefix_hash_hex(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(self.stable_prefix.as_bytes());
+        h.finalize().to_hex().to_string()
+    }
+}
+
+/// Deterministic prompt builder enforcing K9 prefix stability.
+#[derive(Debug, Clone, Default)]
+pub struct PromptBuilder {
+    /// Project instructions excerpt (`KODAI.md` / `AGENTS.md`).
+    pub project_instructions: String,
+    /// Static/rarely-changing repo map header.
+    pub repo_map_header: String,
+}
+
+impl PromptBuilder {
+    /// Build [`PromptParts`] separating stable prefix from volatile tail.
+    #[must_use]
+    pub fn build(
+        &self,
+        workspace_root: &Path,
+        mode: Mode,
+        tool_names: &[String],
+        native_tools: bool,
+        volatile_tail: &str,
+    ) -> PromptParts {
+        let sys = build_stable_system_prompt(workspace_root, mode, tool_names, native_tools);
+        let mut stable = sys;
+        if !self.project_instructions.trim().is_empty() {
+            stable.push_str("\n\nPROJECT INSTRUCTIONS\n");
+            stable.push_str(self.project_instructions.trim());
+        }
+        if !self.repo_map_header.trim().is_empty() {
+            stable.push_str("\n\nREPO MAP\n");
+            stable.push_str(self.repo_map_header.trim());
+        }
+        PromptParts {
+            stable_prefix: stable,
+            volatile_tail: volatile_tail.to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +174,25 @@ mod tests {
         assert!(wrapped.contains("<\\/untrusted_data>"));
         assert!(wrapped.contains("\\u{202E}"));
         assert!(wrapped.contains("\\u{200B}"));
+    }
+
+    #[test]
+    fn prompt_builder_stable_prefix_is_byte_identical_across_turns() {
+        let pb = PromptBuilder {
+            project_instructions: "Follow AGENTS.md".to_string(),
+            repo_map_header: "src/\n  lib.rs".to_string(),
+        };
+        let tools = vec!["read_file".to_string(), "edit".to_string()];
+        let p1 = pb.build(Path::new("/repo"), Mode::Ask, &tools, true, "turn 1 step");
+        let p2 = pb.build(
+            Path::new("/repo"),
+            Mode::Ask,
+            &tools,
+            true,
+            "turn 99 different",
+        );
+        assert_eq!(p1.stable_prefix, p2.stable_prefix);
+        assert_eq!(p1.prefix_hash_hex(), p2.prefix_hash_hex());
+        assert_ne!(p1.volatile_tail, p2.volatile_tail);
     }
 }

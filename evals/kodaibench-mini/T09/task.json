@@ -1,0 +1,7 @@
+{
+  "id": "T09",
+  "lang": "javascript",
+  "title": "Convert callback API to Promise",
+  "goal": "Refactor `readValue` in `store.js` from callback style to return a Promise, and update `caller.js` to await it so `node --test test.js` passes.",
+  "check_argv": ["node", "--test", "test.js"]
+}

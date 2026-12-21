@@ -5,11 +5,11 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-13 05:22 UTC
-- **Git Branch / Commit:** `main` @ `97ae9d0` (uncommitted changes: 0)
-- **Current Milestone:** M04 (ready to start; M03 DONE with gaps)
-- **Milestones Completed:** 4 / 14
-- **Kodai Originals Completed:** 0 / 25
+- **Last Checked:** 2026-12-21 19:33 UTC
+- **Git Branch / Commit:** `main` @ `f6c59a4` (uncommitted changes: 54)
+- **Current Milestone:** M06 (ready to start; M05 DONE with gaps)
+- **Milestones Completed:** 6 / 14
+- **Kodai Originals Completed:** 4 / 25
 
 ---
 
@@ -34,8 +34,8 @@
 | M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
 | M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse 300+/10k fuzz-smoke/audit/process-tree) passes; Windows Job Objects/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
 | M03 | Local inference (managed engine) | DONE (with gaps) | 2026-12-13 | Fake-engine supervisor/provider, manifest/zip-slip/resume, `llama-server --help` flag check, GGUF parser, SQLite registry, memory math, grammar tool calling, and `doctor --gpu` pass; real GGUF pull/run, Vulkan/Metal GPU, Windows/macOS orphan tests, and `engines.json` release checksum pinning in `docs/MANUAL_TESTS.md` |
-| M04 | Small-model quality | TODO |  |  |
-| M05 | RAM Governor + Hibernate + memory CI | TODO |  |  |
+| M04 | Small-model quality | DONE (with gaps) | 2026-12-22 | `kodai-index` (SQLite WAL/mmap/FTS5, BLAKE3 incremental, `notify` watcher, 5 lazy feature-gated grammars), `kodai-edit` (K4 compiler + proptest), `kodai-context` (deterministic `RepoMap`, `ContextBudget`, compaction, smart truncation), `kodai-verify` (K17 tiers 1–5 + `rules/toolchains.toml`), `kodai-tools` (`read_symbol`/`read_range`/`search_symbols`/`find_references`/`structural_edit`), `kodai-core` (K3 dial v1, prompt families, sanitation, planner), `evals/kodaibench-mini/` T01–T10 + mock runner pass; real 7B baseline & 50k-file scale test in `docs/MANUAL_TESTS.md` |
+| M05 | RAM Governor + Hibernate + memory CI | DONE (with gaps) | 2026-12-22 | `kodai-governor` (K1 state machine, hysteresis, auto-budget, bounded ring buffer, action executors), `kodai-engine::kv_cache` (K9 disk-capped LRU store, `/slots` save/restore client, `IdleUnloader`), `PromptBuilder` prefix discipline, `GovernorProbe`, `kodai eval mem` 20k-file gate (idle 6.65 MiB / peak 26.02 MiB / bin 11.82 MiB / 2.54s index), CI `memory` + `cargo tree` job; real 6k-token prefill benchmark in `docs/MANUAL_TESTS.md` |
 | M06 | OS sandbox | TODO |  |  |
 | M07 | UX / TUI / Blast-Radius / X-ray | TODO |  |  |
 | M08 | Shadow Workspace + Run Contract | TODO |  |  |
@@ -51,15 +51,15 @@
 
 | ID | Name | Target Milestone | Status |
 |---|---|---|---|
-| K1 | RAM Governor | M05 | TODO |
+| K1 | RAM Governor | M05 | DONE |
 | K2 | Model Exam | M10 | TODO |
-| K3 | Scaffold Dial | M04 / M10 | TODO |
-| K4 | Structural Edit Compiler | M04 | TODO |
+| K3 | Scaffold Dial | M04 / M10 | IN PROGRESS |
+| K4 | Structural Edit Compiler | M04 | DONE |
 | K5 | Egress Ledger / Context Diet / Secret Tokenization | M09 | TODO |
 | K6 | Escalation Briefs | M09 | TODO |
 | K7 | Shadow Workspace | M08 | TODO |
 | K8 | Flight Recorder | M12 | TODO |
-| K9 | Hibernate (KV snapshots, idle unload) | M05 | TODO |
+| K9 | Hibernate (KV snapshots, idle unload) | M05 | DONE |
 | K10 | Universal GPU Mesh | M03 / M10 | IN PROGRESS |
 | K11 | Blast-Radius Preview | M07 / M08 | TODO |
 | K12 | Lesson Ledger | M11 | TODO |
@@ -67,7 +67,7 @@
 | K14 | Offline Docs Pack | M11 | TODO |
 | K15 | Power / thermal / battery | M12 | TODO |
 | K16 | Portable Mode | M12 | TODO |
-| K17 | Tiered verification | M04 | TODO |
+| K17 | Tiered verification | M04 | DONE |
 | K18 | Token X-ray | M07 | TODO |
 | K19 | `kodai doctor` | M00+ | IN PROGRESS |
 | K21 | Resource Arbiter | M13 | TODO |
@@ -83,6 +83,9 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-21 19:33 UTC | `f6c59a4` | M06 (ready to start; M05 DONE with gaps) | updates |
+| 2026-12-21 19:31 UTC | `f6c59a4` | M06 (ready to start; M05 DONE with gaps) | Completed M04 and M05: small-model quality, RAM Governor, Hibernate KV snapshots, memory CI gate |
+| 2026-12-21 19:23 UTC | `f6c59a4` | M05 (ready to start; M04 DONE with gaps) | Completed M04: index, repo map, edit compiler, planner, tiered verification, KodaiBench-mini v0 |
 | 2026-12-13 05:22 UTC | `97ae9d0` | M04 (ready to start; M03 DONE with gaps) | Routine Updates |
 | 2026-12-13 05:14 UTC | `d3c9254` | M04 (ready to start; M03 DONE with gaps) | Untrack local push_to_github.py helper from GitHub |
 | 2026-12-13 05:14 UTC | `d3c9254` | M04 (ready to start; M03 DONE with gaps) | Untrack local push_to_github.py helper from GitHub |

@@ -1,0 +1,7 @@
+{
+  "id": "T07",
+  "lang": "typescript",
+  "title": "Fix missing await in async workflow",
+  "goal": "Fix the missing `await` bug in `loadGreeting()` in `app.ts` so `node --test test.ts` passes.",
+  "check_argv": ["node", "--test", "test.ts"]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "T08",
+  "lang": "typescript",
+  "title": "Add input validation to createUser",
+  "goal": "Update `createUser(name, email)` in `users.ts` to validate that `name` is non-empty after trim and `email` contains `@`, returning `{ ok: false, error: string }` on invalid input and `{ ok: true, user: { name, email } }` on valid input.",
+  "check_argv": ["node", "--test", "test.ts"]
+}

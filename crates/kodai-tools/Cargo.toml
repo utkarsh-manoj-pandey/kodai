@@ -10,7 +10,10 @@ publish = false
 async-trait.workspace = true
 dunce.workspace = true
 ignore.workspace = true
+kodai-edit = { path = "../kodai-edit" }
+kodai-index = { path = "../kodai-index" }
 kodai-providers = { path = "../kodai-providers" }
+kodai-safety = { path = "../kodai-safety" }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

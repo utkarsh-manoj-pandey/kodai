@@ -6,6 +6,7 @@ pub mod error;
 pub mod flags;
 pub mod hardware;
 pub mod installer;
+pub mod kv_cache;
 pub mod manifest;
 pub mod provider;
 pub mod supervisor;
@@ -21,6 +22,10 @@ pub use installer::{
     build_test_tar, check_disk_space, compute_file_sha256, download_with_resume, inspect_tar_bytes,
     inspect_zip_bytes, install_asset, unpack_archive, validate_archive_entry_path,
     verify_file_sha256,
+};
+pub use kv_cache::{
+    IdleUnloader, KvCacheEntry, KvCacheStore, LlamaSlotKvSnapshot, ModelLifecycleState,
+    DEFAULT_KV_CACHE_DISK_BYTES,
 };
 pub use manifest::{
     backend_impl, find_binary_in_dir, find_system_llama_server, ArchiveFormat, BackendCapability,

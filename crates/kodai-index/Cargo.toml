@@ -6,5 +6,35 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["lang-rust", "lang-python", "lang-js", "lang-ts", "lang-go"]
+lang-rust = ["dep:tree-sitter-rust"]
+lang-python = ["dep:tree-sitter-python"]
+lang-js = ["dep:tree-sitter-javascript"]
+lang-ts = ["dep:tree-sitter-typescript"]
+lang-go = ["dep:tree-sitter-go"]
+
+[dependencies]
+blake3.workspace = true
+ignore.workspace = true
+notify.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tree-sitter.workspace = true
+tree-sitter-go = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
 [lints]
 workspace = true

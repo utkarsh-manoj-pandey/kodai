@@ -1,0 +1,121 @@
+{
+  "suite": "mini",
+  "model": "mock",
+  "total": 10,
+  "passed": 0,
+  "pass_rate": 0.0,
+  "total_wall_ms": 10746,
+  "peak_rss_mb": 8,
+  "tasks": [
+    {
+      "id": "T01",
+      "lang": "python",
+      "title": "Fix off-by-one in paginate()",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 2331,
+      "peak_rss_mb": 7,
+      "detail": "mock harness dry-run; FFF                                                                      [100%]"
+    },
+    {
+      "id": "T02",
+      "lang": "python",
+      "title": "Add --verbose flag to CLI",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 1135,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; .F                                                                       [100%]"
+    },
+    {
+      "id": "T03",
+      "lang": "python",
+      "title": "Rename calc_tax to compute_tax across 4 files",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 39,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; Found leftover calc_tax in tax.py"
+    },
+    {
+      "id": "T04",
+      "lang": "rust",
+      "title": "Fix borrow-checker error in merge_maps",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 106,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; error[E0502]: cannot borrow `*base` as mutable because it is also borrowed as immutable"
+    },
+    {
+      "id": "T05",
+      "lang": "rust",
+      "title": "Implement Display for Money",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 207,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; running 1 test"
+    },
+    {
+      "id": "T06",
+      "lang": "rust",
+      "title": "Add error variant and propagate with ?",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 143,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; error[E0599]: no variant, associated function, or constant named `NegativeValue` found for enum `ParseError` in the current scope"
+    },
+    {
+      "id": "T07",
+      "lang": "typescript",
+      "title": "Fix missing await in async workflow",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 407,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; ✖ loadGreeting awaits fetchName (1.627517ms)"
+    },
+    {
+      "id": "T08",
+      "lang": "typescript",
+      "title": "Add input validation to createUser",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 229,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; ✖ rejects blank name (1.387497ms)"
+    },
+    {
+      "id": "T09",
+      "lang": "javascript",
+      "title": "Convert callback API to Promise",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 214,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; ✖ readValue returns a Promise (1.645631ms)"
+    },
+    {
+      "id": "T10",
+      "lang": "go",
+      "title": "Add context cancellation to worker loop",
+      "passed": false,
+      "agent_ok": true,
+      "steps": 2,
+      "wall_ms": 5912,
+      "peak_rss_mb": 8,
+      "detail": "mock harness dry-run; --- FAIL: TestRunWorkerCancels (0.50s)"
+    }
+  ]
+}

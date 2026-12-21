@@ -6,5 +6,18 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+kodai-index = { path = "../kodai-index" }
+kodai-providers = { path = "../kodai-providers" }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
 [lints]
 workspace = true

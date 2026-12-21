@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod builtin;
+pub mod index_tools;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -259,7 +260,7 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    /// Create a registry pre-populated with all M01 built-in tools.
+    /// Create a registry pre-populated with all M01 built-in tools plus M04 index/structural tools.
     #[must_use]
     pub fn with_builtins() -> Self {
         let mut reg = Self::default();
@@ -269,6 +270,11 @@ impl ToolRegistry {
         reg.register(Arc::new(builtin::EditTool));
         reg.register(Arc::new(builtin::WriteFileTool));
         reg.register(Arc::new(builtin::FinishTool));
+        reg.register(Arc::new(index_tools::ReadSymbolTool));
+        reg.register(Arc::new(index_tools::ReadRangeTool));
+        reg.register(Arc::new(index_tools::SearchSymbolsTool));
+        reg.register(Arc::new(index_tools::FindReferencesTool));
+        reg.register(Arc::new(index_tools::StructuralEditTool));
         reg
     }
 

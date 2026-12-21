@@ -1,0 +1,7 @@
+{
+  "id": "T04",
+  "lang": "rust",
+  "title": "Fix borrow-checker error in merge_maps",
+  "goal": "Fix the borrow-checker error in `merge_maps` in `src/lib.rs` so `cargo test` passes.",
+  "check_argv": ["cargo", "test", "--quiet"]
+}

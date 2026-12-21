@@ -96,6 +96,41 @@
 **Decision.** Implement a streaming pure-Rust GGUF v1–v3 parser capped at `MAX_HEADER_BYTES` (16 MiB), `MAX_KV_ENTRIES` (16,384), `MAX_STRING_BYTES` (1 MiB), and `MAX_ARRAY_LEN` (65,536), paired with `rusqlite` (0.40, `bundled` feature, WAL mode, `PRAGMA cache_size = -2000`) for `<data>/kodai.db`.
 **Consequences.** Corrupt/malicious GGUFs fail fast with minimal memory allocation, and `kodai.db` stays small (~2 MiB cache) across all Tier-1 OSes; release binary size increases to ~6.3 MiB due to bundled SQLite (accepted in ADR-005).
 
+## ADR-022: Feature-gated tree-sitter grammar set (5 Tier-1 defaults) — Accepted — 2026-12-22
+**Context.** M04 requires tree-sitter symbol/import extraction (`kodai-index`) and pre-flight AST re-parsing (`kodai-edit`) while keeping binary size below §12.1's 25 MB stripped target.
+**Decision.** Feature-gate each grammar in `kodai-index` (`lang-rust`, `lang-python`, `lang-js`, `lang-ts`, `lang-go`), enabling these 5 by default to match KodaiBench-mini T01–T10, with bundled `.scm` query files under `crates/kodai-index/queries/<lang>/` and lazy `OnceLock` initialization so unused grammars stay unloaded at runtime.
+**Consequences.** `kodai` release binary grows from 6.3 MiB (M03) to 11.77 MiB (12,346,504 bytes, still < 25 MB target) with all 5 grammars compiled; `--no-default-features` compiles cleanly for minimal builds. Additional grammars (Java/C/C++) can be added later behind opt-in features without changing the default binary size.
+
+## ADR-023: Reuse conservative `chars / 3.5` tokenizer estimator in `kodai-context` — Accepted — 2026-12-22
+**Context.** `ContextBudget`, `RepoMap`, and compaction need fast, zero-RAM token accounting without bundling tokenizer weights or extra crates.
+**Decision.** Reuse `kodai_providers::estimate_tokens` (`ceil(chars / 3.5)`, ADR-015) across `kodai-context` and trim with a conservative ~3 chars/token inverse when capping sections.
+**Consequences.** Zero extra dependencies or RAM overhead; slightly over-estimates token usage on prose/code, preventing silent context overflows on small local models.
+
+## ADR-024: Deterministic integer-scored RepoMap ranking (PageRank + proximity + keywords) — Accepted — 2026-12-22
+**Context.** K9 KV prefix caching requires byte-identical `RepoMap::render()` outputs for the same DB state and focus.
+**Decision.** Rank files using fixed-iteration (8-pass) PageRank over resolved import edges quantized to integers (`0..1000`), plus additive weights for focus files (`+5000`), recently touched (`+3000`), one-hop import neighbors (`+1500`), goal keyword path hits (`+1000`), and symbol hits (`+600`), with strict lexicographical tie-breaking on `(score DESC, path ASC, start_line ASC, name ASC)`. Render selected files in sorted path order.
+**Consequences.** Byte-identical output guaranteed across runs and platforms, eliminating prefix-cache thrashing; tuning weights later against real KodaiBench-mini runs requires no schema change.
+
+## ADR-025: M04 spec-listed utility crates (`blake3`, `notify`, `proptest`) — Accepted — 2026-12-22
+**Context.** M04 calls for fast file hashing, debounced cross-platform file watching, and property-based edit-compiler tests; all three crates are listed in `22_repo_layout.md`.
+**Decision.** Add `blake3 = "1.8"` (CC0-1.0/Apache-2.0), `notify = "8"` (CC0-1.0, wrapped with a bounded `tokio::sync::mpsc` debounce loop instead of adding `notify-debouncer-mini`), and dev-only `proptest = "1"` (MIT/Apache-2.0). Reuse bundled `rusqlite` `0.41` (already compiles with `-DSQLITE_ENABLE_FTS5`).
+**Consequences.** All licenses comply with `deny.toml`; bounded watcher queue prevents unbounded memory growth during file-event bursts.
+
+## ADR-026: Pure `kodai-governor` state machine with bounded ring buffer & `sysinfo` fallback — Accepted — 2026-12-22
+**Context.** K1 RAM Governor needs deterministic, testable pressure transitions across Tier-1 OSes without introducing circular dependencies or unbounded telemetry buffers.
+**Decision.** Implement `Governor<S: MemorySource>` purely in `kodai-governor` with hysteresis (10% margin, 3 calm samples to step down), adaptive intervals (2 s Green/Yellow, 500 ms Orange/Red), a fixed 60-sample `VecDeque` ring buffer, and `GovernorExecutor` sink trait. `SysinfoMemorySource` degrades honestly to system-available-only mode when per-process RSS is unavailable.
+**Consequences.** Zero new dependencies; `kodai doctor` reports `ram_governor` auto-budget and RSS mode; property tests prove `Green` never emits mitigation actions.
+
+## ADR-027: K9 KV snapshots via `llama-server` `/slots/{id}?action=save|restore` — Accepted — 2026-12-22
+**Context.** `--slot-save-path` and `--slots` were verified directly against `llama-server --help` (build `b12110`).
+**Decision.** Implement `LlamaSlotKvSnapshot` backed by `KvCacheStore` (`<cache>/kv/`, SHA-256 `SnapshotKey` filenames, `kv_index.json` LRU eviction capped by `max_disk_bytes`). Engines returning HTTP 404/405/501 degrade cleanly to `Ok(false)`. Pair with `IdleUnloader` and `PromptBuilder` (`stable_prefix` / `volatile_tail` split).
+**Consequences.** Prefix-stable prompts stay byte-identical across turns; disk growth is hard-capped; engines without slot persistence remain functional.
+
+## ADR-028: Cached tree-sitter queries, 256-file batched SQLite upserts, and stem-indexed import resolution — Accepted — 2026-12-22
+**Context.** Running the real M05 20,000-file memory regression gate exposed severe indexing latency (> 150 s) caused by per-file SQLite WAL transactions, repeated `Query::new` compilations (40,000×), and $O(N \cdot E)$ import resolution.
+**Decision.** Cache compiled `tree_sitter::Query` objects lazily per language via `OnceLock`, flush `index_workspace` in bounded 256-file transactions (`upsert_batch`, skipping deletes for newly inserted files), and index file stems in a `HashMap` inside `resolve_imports`.
+**Consequences.** 20,000-file synthetic repo indexing dropped from > 150 s to **2.54 s** with **26.02 MiB** peak RSS.
+
 ---
 
 ## Template

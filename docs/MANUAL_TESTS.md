@@ -62,3 +62,27 @@ Items that require local GPUs, live LLM servers, or external cloud accounts are 
   1. Populate real SHA-256 digests and asset sizes in `crates/kodai-engine/assets/engines.json`.
   2. Run `kodai engine install cpu` (and `vulkan` / `metal`) on Linux, macOS, and Windows and verify `kodai doctor --gpu`.
 - **Status:** `NEEDS HUMAN TEST`
+
+## M04-EVAL-01: Real 7B Local Model KodaiBench-mini Run
+- **Prerequisite:** Local 7B coding GGUF (e.g. `qwen2.5-coder-7b-instruct-q4_k_m`) or Ollama/cloud OpenAI-compatible endpoint configured in `kodai.toml`.
+- **Steps:**
+  1. Run `kodai eval run --suite mini --model <provider_or_local> --out-dir docs/benchmarks/7b-m04`.
+  2. Inspect `docs/benchmarks/7b-m04/results.md` and `results.json` (pass rate, steps, wall time, peak RSS, edit failure rate).
+  3. Append full un-cherry-picked results (including failures, hardware, quant, backend, and exact command line) to `docs/benchmarks/baseline.md`.
+- **Status:** `NEEDS HUMAN TEST`
+
+## M04-SCALE-01: 50k-File Index Memory & Incremental Re-index Timing
+- **Prerequisite:** Generated 50,000-file repo fixture on local SSD.
+- **Steps:**
+  1. Run `kodai index --json` against the 50k-file repo and measure peak RSS + `.kodai/index.db` size (target: < 150 MB index memory at 100k files).
+  2. Modify one source file and re-run `kodai index --json`; verify elapsed wall time < 1 s.
+- **Status:** `NEEDS HUMAN TEST`
+
+## M05-KV-01: Real `llama-server` K9 KV Snapshot Prefill Speedup & Idle Unload
+- **Prerequisite:** Local `llama-server` supporting `--slot-save-path` and `--slots`, plus a 3B–7B GGUF model on Linux and at least one additional OS (macOS or Windows).
+- **Steps:**
+  1. Start `llama-server` with `--slot-save-path <cache>/kv --slots --parallel 1`.
+  2. Send a ~6k-token stable prefix prompt and measure cold prefill time.
+  3. Call `POST /slots/0?action=save` with `{"filename":"test.bin"}` (or via `LlamaSlotKvSnapshot::save`), restart `llama-server`, call `action=restore`, and re-measure warm prompt processing time.
+  4. Record cold vs warm prefill times and RSS before/after idle unload in `docs/benchmarks/baseline.md`.
+- **Status:** `NEEDS HUMAN TEST`

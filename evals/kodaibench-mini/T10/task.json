@@ -1,0 +1,7 @@
+{
+  "id": "T10",
+  "lang": "go",
+  "title": "Add context cancellation to worker loop",
+  "goal": "Update `RunWorker(ctx context.Context, jobs <-chan int, out chan<- int) error` in `worker.go` so it stops promptly and returns `ctx.Err()` when `ctx` is cancelled.",
+  "check_argv": ["go", "test", "."]
+}

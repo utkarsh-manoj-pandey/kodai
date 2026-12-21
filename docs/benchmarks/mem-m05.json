@@ -1,0 +1,11 @@
+{
+  "files": 20000,
+  "idle_rss_mb": 6.65,
+  "peak_rss_mb": 26.02,
+  "binary_mb": 11.82,
+  "idle_limit_mb": 44.0,
+  "active_limit_mb": 132.0,
+  "bin_limit_mb": 25.0,
+  "wall_ms": 3281,
+  "passed": true
+}

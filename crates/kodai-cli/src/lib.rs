@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 pub mod doctor;
+pub mod eval_cmd;
 pub mod local_cmds;
+pub mod mem_cmd;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -179,9 +181,68 @@ pub enum Command {
     },
     /// Stop a running Kodai instance in the current state directory.
     Stop,
+    /// Build or inspect the SQLite repository index (`.kodai/index.db`).
+    Index {
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render the deterministic signatures-only repo map.
+    Map {
+        /// Token budget for the repo map.
+        #[arg(long, default_value_t = 1200)]
+        budget: usize,
+        /// Optional goal string for relevance ranking.
+        #[arg(long, default_value = "")]
+        goal: String,
+    },
+    /// Run an evaluation suite (e.g. `kodai eval run --suite mini --model mock`).
+    Eval {
+        /// Eval sub-action.
+        #[command(subcommand)]
+        action: EvalAction,
+    },
     /// Print version information.
     #[command(hide = true)]
     Version,
+}
+
+/// Subcommands under `kodai eval`.
+#[derive(Debug, Subcommand)]
+pub enum EvalAction {
+    /// Execute a benchmark suite and emit JSON + Markdown reports.
+    Run {
+        /// Suite name (`mini`).
+        #[arg(long, default_value = "mini")]
+        suite: String,
+        /// Model/provider profile (`mock` or configured provider name).
+        #[arg(long, default_value = "mock")]
+        model: String,
+        /// Optional output directory for `results.json` and `results.md`.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Max agent steps per task.
+        #[arg(long, default_value_t = 12)]
+        max_steps: u32,
+    },
+    /// Run cross-platform RSS & binary-size regression scenario (`M05` CI gate).
+    Mem {
+        /// Number of synthetic repo files to generate and index.
+        #[arg(long, default_value_t = 20_000)]
+        files: usize,
+        /// Idle RSS ceiling in MiB (§12.1: 40 MB + 10% = 44).
+        #[arg(long, default_value_t = 44.0)]
+        idle_limit_mb: f64,
+        /// Active RSS ceiling in MiB (§12.1: 120 MB + 10% = 132).
+        #[arg(long, default_value_t = 132.0)]
+        active_limit_mb: f64,
+        /// Release binary size ceiling in MiB (§12.1: 25 MB).
+        #[arg(long, default_value_t = 25.0)]
+        bin_limit_mb: f64,
+        /// Optional path to write JSON report.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 /// Subcommands under `kodai engine`.
@@ -445,6 +506,48 @@ pub async fn run(cli: Cli) -> Result<i32> {
                         paths.state.display()
                     );
                 Ok(1)
+            }
+        },
+        Some(Command::Index { json }) => {
+            let ws = workspace
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("cannot determine current workspace directory"))?;
+            eval_cmd::run_index_build(ws, json)
+        }
+        Some(Command::Map { budget, goal }) => {
+            let ws = workspace
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("cannot determine current workspace directory"))?;
+            eval_cmd::run_map(ws, budget, &goal)
+        }
+        Some(Command::Eval { action }) => match action {
+            EvalAction::Run {
+                suite,
+                model,
+                out_dir,
+                max_steps,
+            } => {
+                let ws = workspace.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("cannot determine current workspace directory")
+                })?;
+                let cfg = load_effective(&paths, Some(ws), cli.portable)?;
+                eval_cmd::run_eval(ws, &cfg, &suite, &model, out_dir.as_deref(), max_steps).await
+            }
+            EvalAction::Mem {
+                files,
+                idle_limit_mb,
+                active_limit_mb,
+                bin_limit_mb,
+                out,
+            } => {
+                mem_cmd::run_mem_regression(
+                    files,
+                    idle_limit_mb,
+                    active_limit_mb,
+                    bin_limit_mb,
+                    out.as_deref(),
+                )
+                .await
             }
         },
         Some(Command::Version) => unreachable!("handled above"),

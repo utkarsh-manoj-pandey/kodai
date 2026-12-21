@@ -1,0 +1,7 @@
+{
+  "id": "T02",
+  "lang": "python",
+  "title": "Add --verbose flag to CLI",
+  "goal": "Add a `--verbose` boolean flag to the argparse CLI in `cli.py` so that when passed it prints an extra line starting with `DEBUG:` to stdout. Verify with `pytest -q`.",
+  "check_argv": ["pytest", "-q"]
+}

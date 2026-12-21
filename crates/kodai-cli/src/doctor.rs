@@ -102,6 +102,8 @@ pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
         Box::new(CpuProbe),
         Box::new(EngineProbe),
         Box::new(GpuProbe),
+        Box::new(IndexProbe),
+        Box::new(GovernorProbe),
         Box::new(ConfigProbe),
         Box::new(WritableDirsProbe),
     ];
@@ -518,6 +520,75 @@ impl Probe for GpuProbe {
             status,
             detail,
             fix,
+        }
+    }
+}
+
+struct IndexProbe;
+impl Probe for IndexProbe {
+    fn name(&self) -> &'static str {
+        "index"
+    }
+
+    fn run(&self, ctx: &ProbeCtx) -> ProbeResult {
+        let langs: Vec<&str> = kodai_index::compiled_languages()
+            .into_iter()
+            .map(kodai_index::LanguageId::as_str)
+            .collect();
+        let db_note = ctx
+            .workspace
+            .as_ref()
+            .map(|ws| ws.join(".kodai").join("index.db"))
+            .filter(|p| p.exists())
+            .and_then(|p| kodai_index::IndexStore::open(&p).ok())
+            .and_then(|s| s.stats().ok())
+            .map(|st| format!("; {} files / {} symbols indexed", st.files, st.symbols))
+            .unwrap_or_else(|| "; no workspace index built yet".to_string());
+        ProbeResult {
+            name: self.name(),
+            status: ProbeStatus::Ok,
+            detail: format!("grammars: [{}]{db_note}", langs.join(", ")),
+            fix: None,
+        }
+    }
+}
+
+struct GovernorProbe;
+impl Probe for GovernorProbe {
+    fn name(&self) -> &'static str {
+        "ram_governor"
+    }
+
+    fn run(&self, _ctx: &ProbeCtx) -> ProbeResult {
+        use kodai_governor::{Budget, Governor, MemorySource, SysinfoMemorySource};
+        let mut src = SysinfoMemorySource::new(None);
+        let snap = src.snapshot();
+        let budget = Budget::compute_auto(snap.sys_total, snap.sys_available, false);
+        let mut gov = Governor::new(src, budget, 4096);
+        let _actions = gov.tick();
+        let budget_mb = budget.ram_bytes / (1024 * 1024);
+        let agent_mb = snap.rss_agent / (1024 * 1024);
+        let rss_mode = if snap.rss_supported {
+            "pid-rss+sys"
+        } else {
+            "sys-available-only"
+        };
+        ProbeResult {
+            name: self.name(),
+            status: if snap.rss_supported {
+                ProbeStatus::Ok
+            } else {
+                ProbeStatus::Warn
+            },
+            detail: format!(
+                "state={:?}, auto_budget={budget_mb} MiB, agent_rss={agent_mb} MiB, mode={rss_mode}",
+                gov.state()
+            ),
+            fix: if snap.rss_supported {
+                None
+            } else {
+                Some("Per-process RSS unavailable; Governor degraded to system-available-only mode.".to_string())
+            },
         }
     }
 }

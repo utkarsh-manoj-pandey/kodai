@@ -1,0 +1,7 @@
+{
+  "id": "T05",
+  "lang": "rust",
+  "title": "Implement Display for Money",
+  "goal": "Implement `std::fmt::Display` for `Money` in `src/lib.rs` formatting cents as `$D.CC` (negative as `-$D.CC`) so `cargo test` passes.",
+  "check_argv": ["cargo", "test", "--quiet"]
+}
