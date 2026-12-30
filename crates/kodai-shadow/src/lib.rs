@@ -8,9 +8,29 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Monotonic counter preventing checkpoint ID collisions within the same second/PID.
+static CHECKPOINT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Directories excluded from both checkpoint capture and cleanup so user dependencies
+/// and build caches are never copied or wiped during `kodai undo`.
+const EXCLUDED_DIRS: &[&str] = &[
+    ".git",
+    ".kodai",
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+];
+
+/// Maximum total bytes captured by the non-git fallback snapshot store (128 MiB).
+const MAX_SNAPSHOT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -98,7 +118,8 @@ impl CheckpointManager {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let id = format!("cp-{now}-{}", std::process::id());
+        let seq = CHECKPOINT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("cp-{now}-{}-{seq}", std::process::id());
 
         if self.is_git_repo() {
             self.create_git_checkpoint(&id, now, note)
@@ -175,10 +196,14 @@ impl CheckpointManager {
             message: e.to_string(),
         })?;
         let path = dir.join(format!("{}.json", record.id));
+        let tmp = dir.join(format!(".{}.json.tmp", record.id));
         let json = serde_json::to_string_pretty(record).map_err(|e| CheckpointError::Io {
             message: e.to_string(),
         })?;
-        fs::write(path, json).map_err(|e| CheckpointError::Io {
+        fs::write(&tmp, json).map_err(|e| CheckpointError::Io {
+            message: e.to_string(),
+        })?;
+        fs::rename(&tmp, &path).map_err(|e| CheckpointError::Io {
             message: e.to_string(),
         })
     }
@@ -230,7 +255,16 @@ impl CheckpointManager {
         let tree_sha = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
 
         let commit_out = Command::new("git")
-            .args(["commit-tree", &tree_sha, "-m", note])
+            .args([
+                "-c",
+                "user.name=Kodai",
+                "-c",
+                "user.email=kodai@local",
+                "commit-tree",
+                &tree_sha,
+                "-m",
+                note,
+            ])
             .current_dir(&self.workspace)
             .output()
             .map_err(|e| CheckpointError::Git {
@@ -270,8 +304,12 @@ impl CheckpointManager {
     }
 
     fn restore_git_checkpoint(&self, git_ref: &str) -> Result<(), CheckpointError> {
-        // Read checkpoint tree into a temporary index, then checkout all files and clean extras.
-        let tmp_index = self.kodai_dir.join("tmp-restore-index");
+        // Read checkpoint tree into a unique temporary index, then checkout all files
+        // and remove ONLY tracked/non-ignored files that did not exist in the checkpoint.
+        let seq = CHECKPOINT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_index = self
+            .kodai_dir
+            .join(format!("tmp-restore-index-{}-{seq}", std::process::id()));
         let _ = fs::remove_file(&tmp_index);
 
         let read_out = Command::new("git")
@@ -289,24 +327,69 @@ impl CheckpointManager {
             });
         }
 
-        // Remove any files not in the checkpoint (except .git and .kodai)
-        let ls_curr = collect_workspace_files(&self.workspace, &self.workspace)?;
+        // Query checkpoint entries; abort immediately on failure so we never delete files.
         let ls_tree = Command::new("git")
             .args(["ls-tree", "-r", "--name-only", "-z", git_ref])
             .current_dir(&self.workspace)
             .output()
-            .map_err(|e| CheckpointError::Git {
-                message: e.to_string(),
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp_index);
+                CheckpointError::Git {
+                    message: e.to_string(),
+                }
             })?;
+        if !ls_tree.status.success() {
+            let _ = fs::remove_file(&tmp_index);
+            return Err(CheckpointError::Git {
+                message: format!(
+                    "git ls-tree failed: {}",
+                    String::from_utf8_lossy(&ls_tree.stderr)
+                ),
+            });
+        }
         let keep_set: std::collections::HashSet<String> = String::from_utf8_lossy(&ls_tree.stdout)
             .split('\0')
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
 
-        for rel in ls_curr {
-            if !keep_set.contains(&rel) {
-                let _ = fs::remove_file(self.workspace.join(&rel));
+        // Query ONLY non-ignored files (`--cached --others --exclude-standard`) so `.env`,
+        // `node_modules/`, `.venv/`, build caches, and user-ignored files are NEVER deleted.
+        let ls_curr_out = Command::new("git")
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .current_dir(&self.workspace)
+            .output()
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp_index);
+                CheckpointError::Git {
+                    message: e.to_string(),
+                }
+            })?;
+        if !ls_curr_out.status.success() {
+            let _ = fs::remove_file(&tmp_index);
+            return Err(CheckpointError::Git {
+                message: format!(
+                    "git ls-files failed: {}",
+                    String::from_utf8_lossy(&ls_curr_out.stderr)
+                ),
+            });
+        }
+
+        for rel in String::from_utf8_lossy(&ls_curr_out.stdout)
+            .split('\0')
+            .filter(|s| !s.is_empty())
+        {
+            if is_excluded_rel_path(rel) || !is_safe_rel_path(rel) {
+                continue;
+            }
+            if !keep_set.contains(rel) {
+                let _ = fs::remove_file(self.workspace.join(rel));
             }
         }
 
@@ -344,11 +427,24 @@ impl CheckpointManager {
 
         let rel_files = collect_workspace_files(&self.workspace, &self.workspace)?;
         let mut files = BTreeMap::new();
+        let mut captured_bytes = 0_u64;
         for rel in rel_files {
+            if is_secret_like_rel(&rel) {
+                continue;
+            }
             let abs = self.workspace.join(&rel);
+            let Ok(meta) = fs::metadata(&abs) else {
+                continue;
+            };
+            if meta.len() > MAX_SNAPSHOT_FILE_BYTES
+                || captured_bytes.saturating_add(meta.len()) > MAX_SNAPSHOT_TOTAL_BYTES
+            {
+                continue;
+            }
             let data = fs::read(&abs).map_err(|e| CheckpointError::Io {
                 message: e.to_string(),
             })?;
+            captured_bytes = captured_bytes.saturating_add(data.len() as u64);
             let hash = sha256_hex(&data);
             let blob_path = blobs_dir.join(&hash);
             if !blob_path.exists() {
@@ -396,6 +492,9 @@ impl CheckpointManager {
 
         let curr_files = collect_workspace_files(&self.workspace, &self.workspace)?;
         for rel in curr_files {
+            if is_secret_like_rel(&rel) {
+                continue;
+            }
             if !manifest.files.contains_key(&rel) {
                 let _ = fs::remove_file(self.workspace.join(&rel));
             }
@@ -403,9 +502,19 @@ impl CheckpointManager {
 
         let blobs_dir = self.snapshots_dir().join("blobs");
         for (rel, maybe_hash) in manifest.files {
+            if !is_safe_rel_path(&rel) {
+                return Err(CheckpointError::Io {
+                    message: format!("refusing unsafe path in snapshot manifest: '{rel}'"),
+                });
+            }
             let abs = self.workspace.join(&rel);
             match maybe_hash {
                 Some(hash) => {
+                    if !is_valid_sha256_hex(&hash) {
+                        return Err(CheckpointError::Io {
+                            message: format!("invalid blob hash in snapshot manifest for '{rel}'"),
+                        });
+                    }
                     let data = fs::read(blobs_dir.join(hash)).map_err(|e| CheckpointError::Io {
                         message: e.to_string(),
                     })?;
@@ -436,6 +545,29 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+fn is_excluded_rel_path(rel: &str) -> bool {
+    rel.split(['/', '\\'])
+        .any(|seg| EXCLUDED_DIRS.contains(&seg))
+}
+
+fn is_secret_like_rel(rel: &str) -> bool {
+    let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    name == ".env" || name.starts_with(".env.")
+}
+
+fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\0') {
+        return false;
+    }
+    Path::new(rel)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn collect_workspace_files(root: &Path, dir: &Path) -> Result<Vec<String>, CheckpointError> {
     let mut out = Vec::new();
     let entries = fs::read_dir(dir).map_err(|e| CheckpointError::Io {
@@ -443,10 +575,14 @@ fn collect_workspace_files(root: &Path, dir: &Path) -> Result<Vec<String>, Check
     })?;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == ".git" || name == ".kodai" || name == "target" {
+        let name_str = name.to_string_lossy();
+        if EXCLUDED_DIRS.contains(&name_str.as_ref()) {
             continue;
         }
         let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             out.extend(collect_workspace_files(root, &path)?);
         } else if path.is_file() {
@@ -530,5 +666,50 @@ mod tests {
         assert_eq!(fs::read_to_string(&tracked).expect("read"), "v1-dirty\n");
         assert_eq!(fs::read_to_string(&untracked).expect("read"), "keep me");
         assert!(!rogue.exists());
+    }
+
+    #[test]
+    fn git_undo_preserves_gitignored_env_and_node_modules() {
+        let tmp = TempDir::new().expect("tempdir");
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.autocrlf", "false"]);
+
+        fs::write(tmp.path().join(".gitignore"), ".env\nnode_modules/\n").expect("gitignore");
+        fs::write(tmp.path().join("src.rs"), "fn v1() {}\n").expect("src");
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Create gitignored .env and node_modules/pkg/index.js
+        let env_file = tmp.path().join(".env");
+        fs::write(&env_file, "SECRET=keep").expect("env");
+        fs::create_dir_all(tmp.path().join("node_modules/pkg")).expect("nm");
+        let nm_file = tmp.path().join("node_modules/pkg/index.js");
+        fs::write(&nm_file, "module.exports = 1;\n").expect("nm file");
+
+        let mgr = CheckpointManager::new(tmp.path().to_path_buf());
+        let cp = mgr.create("safe undo").expect("checkpoint");
+        fs::write(tmp.path().join("src.rs"), "fn v2() {}\n").expect("mutate");
+
+        mgr.restore(Some(&cp.id)).expect("restore");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("src.rs")).expect("r"),
+            "fn v1() {}\n"
+        );
+        assert_eq!(fs::read_to_string(&env_file).expect("env"), "SECRET=keep");
+        assert!(nm_file.exists(), "node_modules file must never be wiped");
     }
 }

@@ -100,12 +100,34 @@ pub fn estimate_kv_cache_bytes(
 }
 
 /// Compute recommended `(ctx_size, ngl, kv_cache_type)` given host RAM, GPU VRAM, and GGUF metadata.
+///
+/// Automatically detects Apple Silicon / shared unified memory so RAM and VRAM are not double-counted.
 #[must_use]
 pub fn recommend(
     sys_ram_total_mb: u64,
     sys_ram_avail_mb: u64,
     vram_free_mb: Option<u64>,
     meta: &GgufMetadata,
+) -> ModelRecommendation {
+    let unified = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || vram_free_mb.is_some_and(|v| sys_ram_total_mb > 0 && v >= sys_ram_total_mb * 9 / 10);
+    recommend_with_topology(
+        sys_ram_total_mb,
+        sys_ram_avail_mb,
+        vram_free_mb,
+        meta,
+        unified,
+    )
+}
+
+/// Variant of [`recommend`] with explicit `unified_memory` flag for APUs and Apple Silicon.
+#[must_use]
+pub fn recommend_with_topology(
+    sys_ram_total_mb: u64,
+    sys_ram_avail_mb: u64,
+    vram_free_mb: Option<u64>,
+    meta: &GgufMetadata,
+    unified_memory: bool,
 ) -> ModelRecommendation {
     let weights_bytes =
         estimate_weights_bytes(Some(meta.size_bytes), None, meta.quant_label.as_deref());
@@ -116,8 +138,17 @@ pub fn recommend(
     let head_dim = meta.head_dim.unwrap_or(128).max(32);
     let max_model_ctx = meta.context_length.unwrap_or(32_768).max(2048);
 
-    // Choose baseline context + KV type based on available memory (RAM + VRAM), following §6.5.
-    let effective_budget_mb = vram_free_mb.unwrap_or(0).max(sys_ram_avail_mb);
+    // Choose baseline context + KV type based on available memory (avoiding double-counting unified pools).
+    let combined_avail_mb = if unified_memory {
+        sys_ram_avail_mb
+    } else {
+        sys_ram_avail_mb.saturating_add(vram_free_mb.unwrap_or(0))
+    };
+    let effective_budget_mb = if unified_memory {
+        sys_ram_avail_mb
+    } else {
+        vram_free_mb.unwrap_or(0).max(sys_ram_avail_mb)
+    };
     let (target_ctx, kv_type) = if sys_ram_total_mb <= 5 * 1024 && vram_free_mb.unwrap_or(0) == 0 {
         (4096_u32, "q8_0")
     } else if effective_budget_mb <= 9 * 1024 {
@@ -132,8 +163,8 @@ pub fn recommend(
     let mut kv_type_str = kv_type.to_string();
 
     // Shrink ctx / quantize KV further if needed to fit within 85% of available memory.
-    let overhead_mb = 256_u64;
-    let soft_limit_mb = ((sys_ram_avail_mb + vram_free_mb.unwrap_or(0)) as f64 * 0.85) as u64;
+    let overhead_mb = 512_u64;
+    let soft_limit_mb = (combined_avail_mb as f64 * 0.85) as u64;
     let mut kv_mb = estimate_kv_cache_bytes(n_layers, n_kv_heads, head_dim, ctx_size, &kv_type_str)
         .div_ceil(1024 * 1024);
 
@@ -172,12 +203,16 @@ pub fn recommend(
     };
 
     let estimated_total_mb = weights_mb + kv_mb + overhead_mb;
-    let total_capacity_mb = sys_ram_avail_mb
-        + if ngl > 0 {
-            vram_free_mb.unwrap_or(0)
-        } else {
-            0
-        };
+    let total_capacity_mb = if unified_memory {
+        sys_ram_avail_mb
+    } else {
+        sys_ram_avail_mb
+            + if ngl > 0 {
+                vram_free_mb.unwrap_or(0)
+            } else {
+                0
+            }
+    };
     let fits_in_memory = estimated_total_mb <= total_capacity_mb;
 
     let mut notes = Vec::new();
@@ -256,5 +291,10 @@ mod tests {
         let rec_big = recommend(32 * 1024, 24 * 1024, Some(24 * 1024), &meta);
         assert_eq!(rec_big.ngl, 28);
         assert!(rec_big.fits_in_memory);
+
+        // Unified memory (Apple Silicon 8 GiB total, 4 GiB avail) must NOT double-count RAM+VRAM
+        let rec_uni = recommend_with_topology(8 * 1024, 4 * 1024, Some(4 * 1024), &meta, true);
+        assert!(!rec_uni.fits_in_memory);
+        assert_eq!(rec_uni.kv_cache_type, "q4_0");
     }
 }

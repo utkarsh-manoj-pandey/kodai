@@ -17,9 +17,14 @@ impl ManagedChild {
     pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
         #[cfg(unix)]
         {
+            // Check whether child already exited before signaling the process group so we
+            // avoid accidentally signaling a recycled PGID.
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return Ok(());
+            }
             let pid = self.child.id() as libc::pid_t;
-            // SAFETY: `pid` is the positive process-group leader ID created via `process_group(0)`.
-            // Sending SIGTERM to `-pid` signals only that process group.
+            // SAFETY: `pid` is the positive process-group leader ID created via `process_group(0)`
+            // and has not been reaped yet. Sending SIGTERM to `-pid` signals only that group.
             #[allow(unsafe_code)]
             let _ = unsafe { libc::killpg(pid, libc::SIGTERM) };
             let deadline = std::time::Instant::now() + grace;
@@ -99,6 +104,19 @@ pub fn spawn_in_process_tree(cmd: &mut Command) -> io::Result<ManagedChild> {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `pre_exec` runs between `fork` and `exec` and only invokes the
+            // async-signal-safe `prctl(PR_SET_PDEATHSIG, SIGTERM)` syscall so orphaned
+            // children receive SIGTERM if Kodai is SIGKILLed.
+            #[allow(unsafe_code)]
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+        }
         let child = cmd.spawn()?;
         Ok(ManagedChild { child })
     }
@@ -144,13 +162,15 @@ pub fn spawn_in_process_tree(cmd: &mut Command) -> io::Result<ManagedChild> {
             return Err(err);
         }
 
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
         // SAFETY: Both `job` and `proc_handle` are valid handles.
         #[allow(unsafe_code)]
         let assigned = unsafe { AssignProcessToJobObject(job, proc_handle) };
         if assigned == 0 {
             let err = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
             // SAFETY: Closing valid `job` handle on error path.
             #[allow(unsafe_code)]
             unsafe {

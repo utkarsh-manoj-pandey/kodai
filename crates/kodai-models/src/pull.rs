@@ -17,6 +17,7 @@ use crate::gguf::parse_gguf_file;
 use crate::registry::{now_unix_secs, ModelRecord, ModelRegistry};
 
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
+const MODEL_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Parsed user target passed to `kodai models pull`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,15 +83,20 @@ pub fn parse_pull_target(spec: &str) -> Result<PullTarget, ModelError> {
         });
     }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        let filename = trimmed
-            .split('?')
+        let stripped = trimmed
+            .split('#')
             .next()
             .unwrap_or(trimmed)
+            .split('?')
+            .next()
+            .unwrap_or(trimmed);
+        let filename = stripped
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or("model.gguf")
             .to_string();
+        validate_model_filename(&filename, spec)?;
         return Ok(PullTarget::DirectUrl {
             url: trimmed.to_string(),
             filename,
@@ -165,17 +171,27 @@ pub async fn resolve_hf_download(
     }
 
     let quant_lower = quant.to_ascii_lowercase();
-    let chosen = gguf_files
+    let Some(chosen) = gguf_files
         .iter()
         .copied()
         .find(|e| e.path.to_ascii_lowercase().contains(&quant_lower))
-        .unwrap_or(gguf_files[0]);
+    else {
+        let available: Vec<&str> = gguf_files.iter().map(|e| e.path.as_str()).take(8).collect();
+        return Err(ModelError::InvalidSpec {
+            spec: format!("{repo}:{quant}"),
+            reason: format!(
+                "no `.gguf` file matching quant '{quant}' found. Available: {}",
+                available.join(", ")
+            ),
+        });
+    };
 
     let filename = Path::new(&chosen.path)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("model.gguf")
         .to_string();
+    validate_model_filename(&filename, &format!("{repo}:{quant}"))?;
     let size_bytes = chosen
         .lfs
         .as_ref()
@@ -273,6 +289,7 @@ where
     let actual_sha = compute_file_sha256(&pre.dest_path)?;
     if let Some(expected) = &pre.expected_sha256 {
         if &actual_sha != expected {
+            let _ = std::fs::remove_file(&pre.dest_path);
             return Err(ModelError::ChecksumMismatch {
                 path: pre.dest_path.clone(),
                 expected: expected.clone(),
@@ -363,8 +380,21 @@ async fn download_model_with_resume(
     };
 
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|err| ModelError::Download {
+    loop {
+        let chunk_res = match tokio::time::timeout(MODEL_CHUNK_TIMEOUT, stream.next()).await {
+            Ok(Some(res)) => res,
+            Ok(None) => break,
+            Err(_) => {
+                return Err(ModelError::Download {
+                    url: pre.url.clone(),
+                    reason: format!(
+                        "download stalled for {}s without receiving data",
+                        MODEL_CHUNK_TIMEOUT.as_secs()
+                    ),
+                });
+            }
+        };
+        let bytes = chunk_res.map_err(|err| ModelError::Download {
             url: pre.url.clone(),
             reason: err.to_string(),
         })?;
@@ -444,6 +474,21 @@ pub fn check_disk_space(path: &Path, required_bytes: u64) -> Result<(), ModelErr
                 available_bytes: avail,
             });
         }
+    }
+    Ok(())
+}
+
+fn validate_model_filename(filename: &str, spec: &str) -> Result<(), ModelError> {
+    if filename.is_empty()
+        || filename == "."
+        || filename == ".."
+        || filename.contains(['/', '\\', '\0'])
+        || !filename.to_ascii_lowercase().ends_with(".gguf")
+    {
+        return Err(ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason: format!("unsafe or non-GGUF filename '{filename}'"),
+        });
     }
     Ok(())
 }

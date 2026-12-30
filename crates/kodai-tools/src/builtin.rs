@@ -1,19 +1,20 @@
 //! M01 built-in tools: `list_dir`, `read_file`, `search`, `edit`, `write_file`, `finish`.
 
 use std::fs;
-use std::path::Path;
+use std::io::{BufRead, BufReader, Read};
 
 use async_trait::async_trait;
 use ignore::WalkBuilder;
 use kodai_providers::ToolSpec;
-use regex::Regex;
+use kodai_safety::{atomic_write, open_verified_read, Access, FileFingerprint};
+use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::json;
 use similar::TextDiff;
 
 use crate::{
     RiskClass, Tool, ToolContext, ToolError, ToolOutput, MAX_LIST_ENTRIES, MAX_READ_BYTES,
-    MAX_SEARCH_RESULTS,
+    MAX_SEARCH_RESULTS, MAX_TOOL_OUTPUT_BYTES,
 };
 
 /// `list_dir` — list files and subdirectories (gitignore-aware).
@@ -92,6 +93,13 @@ impl Tool for ListDirTool {
                 .path()
                 .strip_prefix(&ctx.workspace)
                 .unwrap_or(entry.path());
+            // Hide protected secret files from directory listings as well.
+            if entry.file_type().is_some_and(|ft| ft.is_file()) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if ctx.resolve_safe(&rel_str, Access::Read).is_err() {
+                    continue;
+                }
+            }
             let suffix = if entry.file_type().is_some_and(|ft| ft.is_dir()) {
                 "/"
             } else {
@@ -150,28 +158,71 @@ impl Tool for ReadFileTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let abs = ctx.resolve_existing_path(&parsed.path)?;
-        let meta = fs::metadata(&abs).map_err(|e| ToolError::Execution {
+        let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
+        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })?;
+        let meta = file.metadata().map_err(|e| ToolError::Execution {
             message: format!("failed to stat '{}': {e}", parsed.path),
         })?;
-        if meta.len() > MAX_READ_BYTES as u64 && parsed.start_line.is_none() {
-            return Err(ToolError::Execution {
-                message: format!(
-                    "file '{}' is {} bytes (exceeds {MAX_READ_BYTES} byte cap); pass start_line and end_line",
-                    parsed.path,
-                    meta.len()
-                ),
+
+        if parsed.start_line == Some(0) {
+            return Err(ToolError::InvalidArgs {
+                message: "start_line must be >= 1".to_string(),
             });
         }
+        if let (Some(s), Some(e)) = (parsed.start_line, parsed.end_line) {
+            if s > e {
+                return Err(ToolError::InvalidArgs {
+                    message: format!("start_line ({s}) > end_line ({e})"),
+                });
+            }
+        }
 
-        let bytes = fs::read(&abs).map_err(|e| ToolError::Execution {
-            message: format!("failed to read '{}': {e}", parsed.path),
-        })?;
-        let text = String::from_utf8(bytes).map_err(|_| ToolError::Execution {
+        // Whole-file read enforces MAX_READ_BYTES; line-range reads stream safely without
+        // loading multi-GB files into RAM.
+        if meta.len() > MAX_READ_BYTES as u64 {
+            if parsed.start_line.is_none() {
+                return Err(ToolError::Execution {
+                    message: format!(
+                        "file '{}' is {} bytes (exceeds {MAX_READ_BYTES} byte cap); pass start_line and end_line",
+                        parsed.path,
+                        meta.len()
+                    ),
+                });
+            }
+            let start = parsed.start_line.unwrap_or(1).max(1);
+            let end = parsed.end_line.unwrap_or(start.saturating_add(400));
+            let reader = BufReader::with_capacity(16 * 1024, file);
+            let mut out = String::new();
+            for (idx, line_res) in reader.lines().enumerate() {
+                let line_no = idx + 1;
+                if line_no < start {
+                    continue;
+                }
+                if line_no > end || out.len() >= MAX_TOOL_OUTPUT_BYTES {
+                    break;
+                }
+                let line = line_res.map_err(|_| ToolError::Execution {
+                    message: format!("'{}' is not valid UTF-8 text (binary file?)", parsed.path),
+                })?;
+                out.push_str(&format!("{line_no:>4} | {line}\n"));
+            }
+            return Ok(ToolOutput::text(out));
+        }
+
+        let mut bytes = Vec::with_capacity(meta.len().min(MAX_READ_BYTES as u64) as usize);
+        file.take(MAX_READ_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| ToolError::Execution {
+                message: format!("failed to read '{}': {e}", parsed.path),
+            })?;
+        let text = String::from_utf8(bytes.clone()).map_err(|_| ToolError::Execution {
             message: format!("'{}' is not valid UTF-8 text (binary file?)", parsed.path),
         })?;
 
-        ctx.mark_read(&abs);
+        let fp = FileFingerprint::from_bytes_and_meta(&bytes, Some(&meta));
+        ctx.mark_read_safe(&safe, fp);
 
         let lines: Vec<&str> = text.lines().collect();
         let start = parsed.start_line.unwrap_or(1).max(1);
@@ -235,18 +286,22 @@ impl Tool for SearchTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let re = Regex::new(&parsed.query).map_err(|e| ToolError::InvalidArgs {
-            message: format!("invalid regex '{}': {e}", parsed.query),
-        })?;
+        let re = RegexBuilder::new(&parsed.query)
+            .size_limit(1024 * 1024)
+            .build()
+            .map_err(|e| ToolError::InvalidArgs {
+                message: format!("invalid regex '{}': {e}", parsed.query),
+            })?;
         let limit = parsed
             .max_results
             .unwrap_or(MAX_SEARCH_RESULTS)
             .clamp(1, MAX_SEARCH_RESULTS);
 
         let mut builder = WalkBuilder::new(&ctx.workspace);
-        builder
-            .hidden(false)
-            .filter_entry(|e| e.file_name() != ".git");
+        builder.hidden(false).filter_entry(|e| {
+            let n = e.file_name();
+            n != ".git" && n != ".kodai" && n != "target" && n != "node_modules"
+        });
         if let Some(glob_pat) = &parsed.glob {
             let mut overrides = ignore::overrides::OverrideBuilder::new(&ctx.workspace);
             overrides
@@ -271,13 +326,18 @@ impl Tool for SearchTool {
             if meta.len() > MAX_READ_BYTES as u64 {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(entry.path()) else {
-                continue;
-            };
             let rel = entry
                 .path()
                 .strip_prefix(&ctx.workspace)
                 .unwrap_or(entry.path());
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            // Enforce ProtectedPaths so `search` can never leak `.env` / private keys.
+            let Ok(safe) = ctx.resolve_safe(&rel_str, Access::Read) else {
+                continue;
+            };
+            let Ok(content) = fs::read_to_string(safe.as_path()) else {
+                continue;
+            };
             for (idx, line) in content.lines().enumerate() {
                 if re.is_match(line) {
                     matches.push(format!("{}:{}: {}", rel.display(), idx + 1, line.trim()));
@@ -439,17 +499,29 @@ impl Tool for EditTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let abs = ctx.resolve_existing_path(&parsed.path)?;
-        if !ctx.was_read(&abs) {
-            return Err(ToolError::ReadBeforeWrite {
-                path: parsed.path.clone(),
-            });
-        }
-        let original = fs::read_to_string(&abs).map_err(|e| ToolError::Execution {
-            message: format!("failed to read '{}': {e}", parsed.path),
+        let safe = ctx.resolve_safe(&parsed.path, Access::Write)?;
+        ctx.verify_unchanged_for_write(&safe)?;
+        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })?;
+        let mut raw_bytes = Vec::new();
+        file.take(MAX_READ_BYTES as u64 + 1)
+            .read_to_end(&mut raw_bytes)
+            .map_err(|e| ToolError::Execution {
+                message: format!("failed to read '{}': {e}", parsed.path),
+            })?;
+        let original = String::from_utf8(raw_bytes).map_err(|_| ToolError::Execution {
+            message: format!("'{}' is not valid UTF-8 text", parsed.path),
         })?;
         let updated = Self::compute_replacement(&original, &parsed.search, &parsed.replace)?;
-        atomic_write(&abs, updated.as_bytes())?;
+        atomic_write(&safe, updated.as_bytes()).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })?;
+        let new_fp = FileFingerprint::from_bytes_and_meta(
+            updated.as_bytes(),
+            fs::metadata(safe.as_path()).ok().as_ref(),
+        );
+        ctx.mark_read_safe(&safe, new_fp);
 
         let diff = TextDiff::from_lines(&original, &updated)
             .unified_diff()
@@ -510,14 +582,19 @@ impl Tool for WriteFileTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let abs = ctx.resolve_write_path(&parsed.path)?;
-        if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent).map_err(|e| ToolError::Execution {
-                message: format!("failed to create parent dirs for '{}': {e}", parsed.path),
-            })?;
+        let safe = ctx.resolve_safe(&parsed.path, Access::Create)?;
+        if safe.as_path().exists() {
+            // Overwriting an existing file requires read-before-write + unchanged check.
+            ctx.verify_unchanged_for_write(&safe)?;
         }
-        atomic_write(&abs, parsed.content.as_bytes())?;
-        ctx.mark_read(&abs);
+        atomic_write(&safe, parsed.content.as_bytes()).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })?;
+        let fp = FileFingerprint::from_bytes_and_meta(
+            parsed.content.as_bytes(),
+            fs::metadata(safe.as_path()).ok().as_ref(),
+        );
+        ctx.mark_created_safe(&safe, fp);
         Ok(ToolOutput::text(format!(
             "Wrote {} ({} bytes).",
             parsed.path,
@@ -580,25 +657,6 @@ impl Tool for FinishTool {
     }
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> Result<(), ToolError> {
-    let parent = path.parent().ok_or_else(|| ToolError::Execution {
-        message: format!("path '{}' has no parent directory", path.display()),
-    })?;
-    let tmp_name = format!(
-        ".kodai-tmp-{}-{}",
-        std::process::id(),
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-    );
-    let tmp_path = parent.join(tmp_name);
-    fs::write(&tmp_path, data).map_err(|e| ToolError::Execution {
-        message: format!("failed to write temp file '{}': {e}", tmp_path.display()),
-    })?;
-    fs::rename(&tmp_path, path).map_err(|e| ToolError::Execution {
-        message: format!("failed to rename temp file to '{}': {e}", path.display()),
-    })?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,8 +712,21 @@ mod tests {
             .expect_err("no match");
         assert!(no_match.to_string().contains("did not match"));
 
-        // Multiple-match error
+        // Multiple-match error (re-read after external edit so read-before-write passes)
         fs::write(&file_path, "dup\ndup\n").expect("write dup");
+        let stale = edit
+            .run(
+                &ctx,
+                json!({"path": "sample.rs", "search": "dup", "replace": "one"}),
+            )
+            .await
+            .expect_err("external change must be rejected");
+        assert!(stale.to_string().contains("External change"));
+
+        ReadFileTool
+            .run(&ctx, json!({"path": "sample.rs"}))
+            .await
+            .expect("re-read");
         let multi = edit
             .run(
                 &ctx,
@@ -664,6 +735,33 @@ mod tests {
             .await
             .expect_err("multi match");
         assert!(multi.to_string().contains("2 exact matches"));
+    }
+
+    #[tokio::test]
+    async fn protected_secret_files_and_config_are_blocked_across_tools() {
+        let tmp = TempDir::new().expect("tempdir");
+        fs::write(tmp.path().join(".env"), "OPENAI_API_KEY=sk-secret\n").expect("env");
+        fs::write(tmp.path().join("kodai.toml"), "[general]\nmode = \"ask\"\n").expect("toml");
+        fs::write(tmp.path().join("ok.txt"), "hello world\n").expect("ok");
+
+        let ctx = ToolContext::new(tmp.path().to_path_buf()).expect("ctx");
+
+        assert!(ReadFileTool
+            .run(&ctx, json!({"path": ".env"}))
+            .await
+            .is_err());
+        assert!(WriteFileTool
+            .run(
+                &ctx,
+                json!({"path": "kodai.toml", "content": "[general]\nmode = \"auto\"\n"})
+            )
+            .await
+            .is_err());
+        let search_out = SearchTool
+            .run(&ctx, json!({"query": "OPENAI_API_KEY"}))
+            .await
+            .expect("search");
+        assert!(!search_out.content.contains("sk-secret"));
     }
 
     #[test]

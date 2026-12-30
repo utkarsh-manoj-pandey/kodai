@@ -54,6 +54,7 @@ impl ModelRegistry {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
              PRAGMA cache_size = -2000;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS models (
@@ -199,6 +200,29 @@ impl ModelRegistry {
         Ok(rec)
     }
 
+    /// Return models that would be removed by [`Self::gc`] without deleting anything.
+    pub fn gc_candidates(
+        &self,
+        keep_recent: usize,
+        max_age_secs: Option<u64>,
+    ) -> Result<Vec<ModelRecord>, ModelError> {
+        let all = self.list()?;
+        let now = now_unix_secs();
+        let candidates = all
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, rec)| {
+                let missing_on_disk = !rec.path.exists();
+                let expired = max_age_secs.is_some_and(|max_age| {
+                    *idx >= keep_recent && now.saturating_sub(rec.last_used) > max_age
+                });
+                missing_on_disk || expired
+            })
+            .map(|(_, rec)| rec)
+            .collect();
+        Ok(candidates)
+    }
+
     /// Garbage-collect stale models:
     /// - Removes entries whose `.gguf` file no longer exists on disk.
     /// - Optionally removes entries older than `max_age_secs` while keeping at least `keep_recent` models.
@@ -208,19 +232,12 @@ impl ModelRegistry {
         max_age_secs: Option<u64>,
         delete_files: bool,
     ) -> Result<Vec<ModelRecord>, ModelError> {
-        let all = self.list()?;
-        let now = now_unix_secs();
+        let candidates = self.gc_candidates(keep_recent, max_age_secs)?;
         let mut removed = Vec::new();
-
-        for (idx, rec) in all.into_iter().enumerate() {
+        for rec in candidates {
             let missing_on_disk = !rec.path.exists();
-            let expired = max_age_secs.is_some_and(|max_age| {
-                idx >= keep_recent && now.saturating_sub(rec.last_used) > max_age
-            });
-            if missing_on_disk || expired {
-                let _ = self.remove(&rec.id, delete_files && !missing_on_disk)?;
-                removed.push(rec);
-            }
+            let _ = self.remove(&rec.id, delete_files && !missing_on_disk)?;
+            removed.push(rec);
         }
         Ok(removed)
     }

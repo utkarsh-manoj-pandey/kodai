@@ -12,12 +12,15 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tracing::warn;
 
-use crate::sse::{SseFrame, SseParser};
+use crate::sse::{SseFrame, SseParser, Utf8ChunkDecoder};
 use crate::types::{
     CapabilityProfile, CompletionRequest, HealthStatus, Message, ProviderError, Role, StreamEvent,
     TokenCount, ToolCallDelta, ToolSpec, Usage,
 };
 use crate::{estimate_tokens, CompletionStream, LlmProvider};
+
+/// Maximum wait honored from a server-supplied `Retry-After` header (seconds).
+const MAX_RETRY_AFTER_SECS: u64 = 60;
 
 /// Bounded channel capacity for streaming events.
 const STREAM_CHANNEL_CAPACITY: usize = 64;
@@ -202,7 +205,7 @@ impl OpenAiCompatProvider {
         // Deterministic sub-50ms jitter derived from attempt count
         let jitter_ms = u64::from(attempt.wrapping_mul(17) % 50);
         let delay = match retry_after_secs {
-            Some(secs) => Duration::from_secs(secs),
+            Some(secs) => Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)),
             None => Duration::from_millis(exp_ms + jitter_ms),
         };
 
@@ -238,6 +241,9 @@ impl LlmProvider for OpenAiCompatProvider {
             max_tokens: req.max_tokens,
             temperature: req.temperature,
             stream: true,
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
             stop: if req.stop.is_empty() {
                 None
             } else {
@@ -254,6 +260,7 @@ impl LlmProvider for OpenAiCompatProvider {
         tokio::spawn(async move {
             let mut byte_stream = resp.bytes_stream();
             let mut parser = SseParser::new();
+            let mut utf8 = Utf8ChunkDecoder::new();
             let mut sent_done = false;
 
             loop {
@@ -286,7 +293,10 @@ impl LlmProvider for OpenAiCompatProvider {
                     }
                 };
 
-                let text = String::from_utf8_lossy(&maybe_bytes);
+                let text = utf8.push(&maybe_bytes);
+                if text.is_empty() {
+                    continue;
+                }
                 let frames = match parser.push_chunk(&text) {
                     Ok(f) => f,
                     Err(err) => {
@@ -302,6 +312,16 @@ impl LlmProvider for OpenAiCompatProvider {
                 }
             }
 
+            let tail_text = utf8.finish();
+            if !tail_text.is_empty() {
+                if let Ok(frames) = parser.push_chunk(&tail_text) {
+                    for frame in frames {
+                        if handle_sse_frame(frame, &tx, &mut sent_done).await {
+                            return;
+                        }
+                    }
+                }
+            }
             for frame in parser.finish() {
                 if handle_sse_frame(frame, &tx, &mut sent_done).await {
                     return;
@@ -350,10 +370,19 @@ impl LlmProvider for OpenAiCompatProvider {
 }
 
 fn is_loopback_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("http://[::1]")
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if host_unbracketed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host_unbracketed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 async fn handle_sse_frame(
@@ -375,6 +404,13 @@ async fn handle_sse_frame(
         }
         SseFrame::Data(raw) => match serde_json::from_str::<ChatChunk>(&raw) {
             Ok(chunk) => {
+                if let Some(err_payload) = chunk.error {
+                    let msg = err_payload
+                        .message
+                        .unwrap_or_else(|| "provider reported stream error".to_string());
+                    let _ = tx.send(Ok(StreamEvent::Error(msg))).await;
+                    return true;
+                }
                 if let Some(usage) = chunk.usage {
                     let _ = tx
                         .send(Ok(StreamEvent::Usage(Usage {
@@ -434,6 +470,11 @@ async fn handle_sse_frame(
 }
 
 #[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
 struct ChatCompletionBody<'a> {
     model: &'a str,
     messages: &'a [WireMessage],
@@ -442,6 +483,8 @@ struct ChatCompletionBody<'a> {
     max_tokens: u32,
     temperature: f32,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop: Option<&'a [String]>,
 }
@@ -528,10 +571,18 @@ impl From<&ToolSpec> for WireTool {
 }
 
 #[derive(Deserialize)]
+struct ChunkError {
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ChatChunk {
     #[serde(default)]
     choices: Vec<ChunkChoice>,
     usage: Option<ChunkUsage>,
+    #[serde(default)]
+    error: Option<ChunkError>,
 }
 
 #[derive(Deserialize)]
@@ -691,5 +742,14 @@ mod tests {
 
         let second = stream.next().await.expect("second");
         assert!(matches!(second, Err(ProviderError::Cancelled)));
+    }
+
+    #[test]
+    fn loopback_check_rejects_spoofed_hostnames() {
+        assert!(is_loopback_url("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_url("http://localhost:8080/v1"));
+        assert!(is_loopback_url("http://[::1]:8080/v1"));
+        assert!(!is_loopback_url("http://127.0.0.10.evil.com/v1"));
+        assert!(!is_loopback_url("http://localhost.evil.com/v1"));
     }
 }

@@ -62,7 +62,7 @@ pub fn compile(
 ) -> Result<CompiledEdit, EditError> {
     let rel = intent.file();
     if let EditIntent::CreateFile { content, .. } = intent {
-        let safe = resolve(ws, rel, Access::Write)?;
+        let safe = resolve(ws, rel, Access::Create)?;
         let before = if safe.as_path().exists() {
             std::fs::read_to_string(safe.as_path()).unwrap_or_default()
         } else {
@@ -74,6 +74,13 @@ pub fn compile(
                 return Err(EditError::StaleHash {
                     path: rel.to_string(),
                 });
+            }
+        }
+        let lang = LanguageId::from_path(safe.as_path());
+        if let Some(l) = lang {
+            if l.is_grammar_compiled() && content.len() <= MAX_PARSE_BYTES {
+                let norm_new = normalize_to_lf(content);
+                verify_no_new_syntax_errors(rel, l, "", &norm_new)?;
             }
         }
         let (hunks, unified_diff) = build_diff(rel, &before, content);
@@ -186,9 +193,29 @@ pub fn compile(
     })
 }
 
-/// Apply a [`CompiledEdit`] atomically to disk after re-verifying safe-path confinement.
+/// Apply a [`CompiledEdit`] atomically to disk after re-verifying safe-path confinement
+/// and confirming the target file has not changed on disk since compilation (`before_hash`).
 pub fn apply(edit: &CompiledEdit, ws: &Workspace) -> Result<(), EditError> {
-    let safe = resolve(ws, &edit.rel_path, Access::Write)?;
+    let access = if edit.file.exists() {
+        Access::Write
+    } else {
+        Access::Create
+    };
+    let safe = resolve(ws, &edit.rel_path, access)?;
+    let current_bytes = if safe.as_path().exists() {
+        std::fs::read(safe.as_path()).map_err(|source| EditError::Io {
+            path: edit.rel_path.clone(),
+            source,
+        })?
+    } else {
+        Vec::new()
+    };
+    let current_hash = *blake3::hash(&current_bytes).as_bytes();
+    if current_hash != edit.before_hash {
+        return Err(EditError::StaleHash {
+            path: edit.rel_path.clone(),
+        });
+    }
     kodai_safety::atomic_write(&safe, edit.new_content.as_bytes())?;
     Ok(())
 }
@@ -365,14 +392,74 @@ fn apply_rename_symbol(
             message: format!("replacement identifier `{to}` is not valid"),
         });
     }
-    // Validate symbol exists when grammar is available.
+    // When grammar is available, validate the symbol exists and rename only AST identifier
+    // nodes so strings and comments remain untouched.
     if let Some(l) = lang {
         if l.is_grammar_compiled() && norm_orig.len() <= MAX_PARSE_BYTES {
             let ex = extract_file(l, norm_orig)?;
             let _ = resolve_symbol_in_extraction(rel_path, symbol, &ex.symbols)?;
+            if let Some(tree) = l.parse_source(norm_orig)? {
+                return Ok(replace_identifier_ast(
+                    norm_orig,
+                    tree.root_node(),
+                    symbol,
+                    to,
+                ));
+            }
         }
     }
     Ok(replace_identifier_token(norm_orig, symbol, to))
+}
+
+fn replace_identifier_ast(source: &str, root: Node<'_>, old: &str, new: &str) -> String {
+    let (_, short_name) = old
+        .rsplit_once("::")
+        .or_else(|| old.rsplit_once('.'))
+        .unwrap_or(("", old));
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut stack = vec![root];
+    let bytes = source.as_bytes();
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        let is_ident_node = matches!(
+            kind,
+            "identifier"
+                | "type_identifier"
+                | "field_identifier"
+                | "property_identifier"
+                | "shorthand_field_identifier"
+                | "shorthand_property_identifier"
+                | "shorthand_property_identifier_pattern"
+        );
+        if is_ident_node && node.child_count() == 0 {
+            if let Ok(text) = node.utf8_text(bytes) {
+                if text == short_name {
+                    ranges.push((node.start_byte(), node.end_byte()));
+                }
+            }
+            continue;
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    if ranges.is_empty() {
+        return source.to_string();
+    }
+    ranges.sort_by_key(|r| r.0);
+    ranges.dedup();
+    let mut out = String::with_capacity(source.len());
+    let mut pos = 0usize;
+    for (start, end) in ranges {
+        if start >= pos && end <= source.len() {
+            out.push_str(&source[pos..start]);
+            out.push_str(new);
+            pos = end;
+        }
+    }
+    out.push_str(&source[pos..]);
+    out
 }
 
 fn apply_replace_symbol_body(

@@ -5,10 +5,10 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-21 19:33 UTC
-- **Git Branch / Commit:** `main` @ `f6c59a4` (uncommitted changes: 54)
+- **Last Checked:** 2026-12-30 17:52 UTC
+- **Git Branch / Commit:** `main` @ `12cef7d` (uncommitted changes: 65)
 - **Current Milestone:** M06 (ready to start; M05 DONE with gaps)
-- **Milestones Completed:** 6 / 14
+- **Milestones Completed:** 6 / 14 (0 full, 6 with gaps)
 - **Kodai Originals Completed:** 4 / 25
 
 ---
@@ -21,8 +21,8 @@
 | All 19 workspace crates present | `22_repo_layout.md` | **PASS** | All 19/19 crates present |
 | `#![forbid(unsafe_code)]` policy | `21_ai_builder_rules.md` | **PASS** | Verified across 19 crate(s) |
 | No `.unwrap()` in non-test code | `21_ai_builder_rules.md` | **PASS** | 0 .unwrap() calls in non-test code |
-| No `dirs::`/`directories::` outside `Paths` | `M00_workspace_and_ci.md` | **PASS** | No direct directories::/dirs:: usage outside kodai-core/src/paths.rs |
-| MIT License & No Telemetry | `00_START_HERE.md §1` | **PASS** | MIT LICENSE present; no telemetry code |
+| No `dirs::`/`directories::` outside `Paths` | `M00_workspace_and_ci.md` | **PASS** | No direct directories::/dirs::/dirs_next:: usage outside kodai-core/src/paths.rs |
+| MIT License & No Telemetry | `00_START_HERE.md §1` | **PASS** | MIT LICENSE present; 0 banned telemetry references in Cargo.toml/crates |
 
 ---
 
@@ -83,6 +83,8 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2026-12-30 17:52 UTC | `12cef7d` | M06 (ready to start; M05 DONE with gaps) | REGULAR UPDATES |
+| 2026-12-30 17:51 UTC | `12cef7d` | M06 (ready to start; M05 DONE with gaps) | Pre-M06 hardening, M02/M04/M05 live wiring, and README/docs refresh |
 | 2026-12-21 19:33 UTC | `f6c59a4` | M06 (ready to start; M05 DONE with gaps) | updates |
 | 2026-12-21 19:31 UTC | `f6c59a4` | M06 (ready to start; M05 DONE with gaps) | Completed M04 and M05: small-model quality, RAM Governor, Hibernate KV snapshots, memory CI gate |
 | 2026-12-21 19:23 UTC | `f6c59a4` | M05 (ready to start; M04 DONE with gaps) | Completed M04: index, repo map, edit compiler, planner, tiered verification, KodaiBench-mini v0 |

@@ -298,11 +298,19 @@ fn cached_query(lang: LanguageId, is_symbols: bool) -> Option<&'static Query> {
             static C: OnceLock<Option<Query>> = OnceLock::new();
             C.get_or_init(|| build(lang)).as_ref()
         }
-        (LanguageId::TypeScript | LanguageId::Tsx, true) => {
+        (LanguageId::TypeScript, true) => {
             static C: OnceLock<Option<Query>> = OnceLock::new();
             C.get_or_init(|| build(lang)).as_ref()
         }
-        (LanguageId::TypeScript | LanguageId::Tsx, false) => {
+        (LanguageId::TypeScript, false) => {
+            static C: OnceLock<Option<Query>> = OnceLock::new();
+            C.get_or_init(|| build(lang)).as_ref()
+        }
+        (LanguageId::Tsx, true) => {
+            static C: OnceLock<Option<Query>> = OnceLock::new();
+            C.get_or_init(|| build(lang)).as_ref()
+        }
+        (LanguageId::Tsx, false) => {
             static C: OnceLock<Option<Query>> = OnceLock::new();
             C.get_or_init(|| build(lang)).as_ref()
         }

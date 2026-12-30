@@ -55,15 +55,35 @@ pub fn smart_truncate(input: &str, max_bytes: usize) -> (String, bool) {
 
     let mut out = String::new();
     let mut omitted = 0usize;
+    let tail_reserve = max_bytes / 3;
     for (i, line) in lines.iter().enumerate() {
         if keep[i] {
             if omitted > 0 {
                 out.push_str(&format!("… {omitted} lines omitted …\n"));
                 omitted = 0;
             }
-            if out.len() + line.len() + 64 > max_bytes && i < tail_start {
+            let cap = if i < tail_start {
+                max_bytes.saturating_sub(tail_reserve + 64)
+            } else {
+                max_bytes.saturating_sub(32)
+            };
+            if out.len() + line.len() > cap && i < tail_start {
                 omitted += 1;
                 continue;
+            }
+            if out.len() >= max_bytes {
+                break;
+            }
+            let avail = max_bytes.saturating_sub(out.len() + 1);
+            if line.len() > avail {
+                let mut end = avail;
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push_str(&line[..end]);
+                out.push('…');
+                out.push('\n');
+                break;
             }
             out.push_str(line);
             out.push('\n');

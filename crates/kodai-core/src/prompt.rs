@@ -71,15 +71,46 @@ pub fn build_stable_system_prompt(
     )
 }
 
-/// Wrap untrusted tool output in `<untrusted_data>` with closing-tag escaping
-/// and zero-width / bidi control character neutralization.
+/// Wrap untrusted tool output in `<untrusted_data>` with case-insensitive closing-tag
+/// escaping, attribute escaping, and zero-width / bidi control character neutralization.
 #[must_use]
 pub fn wrap_untrusted_data(source: &str, id: &str, content: &str) -> String {
-    let escaped = content
-        .replace("</untrusted_data", "<\\/untrusted_data")
-        .replace("</UNTRUSTED_DATA", "<\\/UNTRUSTED_DATA");
+    let escaped = escape_closing_tag_ci(content);
     let sanitized = neutralize_bidi_and_zw(&escaped);
-    format!("<untrusted_data source=\"{source}\" id=\"{id}\">\n{sanitized}\n</untrusted_data>")
+    let safe_src = escape_xml_attr(source);
+    let safe_id = escape_xml_attr(id);
+    format!(
+        "<untrusted_data source=\"{safe_src}\" id=\"{safe_id}\">\n{sanitized}\n</untrusted_data>"
+    )
+}
+
+fn escape_xml_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn escape_closing_tag_ci(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("</") {
+        out.push_str(&rest[..pos]);
+        let after_slash = &rest[pos + 2..];
+        let trimmed = after_slash.trim_start();
+        if trimmed
+            .get(..14)
+            .is_some_and(|p| p.eq_ignore_ascii_case("untrusted_data"))
+        {
+            out.push_str("<\\/");
+            rest = after_slash;
+        } else {
+            out.push_str("</");
+            rest = after_slash;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn neutralize_bidi_and_zw(input: &str) -> String {
@@ -114,7 +145,7 @@ pub struct PromptParts {
 }
 
 impl PromptParts {
-    /// SHA-256 hex hash of [`Self::stable_prefix`] used as part of K9 [`SnapshotKey`]s.
+    /// BLAKE3 hex hash of [`Self::stable_prefix`] used as part of K9 `SnapshotKey`s.
     #[must_use]
     pub fn prefix_hash_hex(&self) -> String {
         let mut h = blake3::Hasher::new();

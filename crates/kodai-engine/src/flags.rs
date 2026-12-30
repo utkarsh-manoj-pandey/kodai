@@ -15,8 +15,11 @@ pub struct EngineParams {
     pub host: String,
     /// Listen port.
     pub port: u16,
-    /// Per-launch random API key.
+    /// Per-launch random API key (used when `api_key_file` is `None`).
     pub api_key: String,
+    /// Optional path to a `0600` file containing the API key (`--api-key-file`),
+    /// avoiding exposing secrets in process argv (`/proc/<pid>/cmdline`).
+    pub api_key_file: Option<PathBuf>,
     /// Context window size (`0` = use model default).
     pub ctx_size: Option<u32>,
     /// GPU layer offload count (`None` = `"auto"`, `Some(0)` = CPU only).
@@ -54,6 +57,7 @@ impl EngineParams {
             host: "127.0.0.1".to_string(),
             port,
             api_key,
+            api_key_file: None,
             ctx_size: Some(4096),
             gpu_layers: None,
             kv_cache_type: None,
@@ -80,6 +84,7 @@ pub const REQUIRED_HELP_FLAGS: &[&str] = &[
     "--host",
     "--port",
     "--api-key",
+    "--api-key-file",
     "--ctx-size",
     "--n-gpu-layers",
     "--cache-type-k",
@@ -111,8 +116,13 @@ impl EngineFlags {
         args.push("--port".to_string());
         args.push(params.port.to_string());
 
-        args.push("--api-key".to_string());
-        args.push(params.api_key.clone());
+        if let Some(key_file) = &params.api_key_file {
+            args.push("--api-key-file".to_string());
+            args.push(key_file.to_string_lossy().into_owned());
+        } else {
+            args.push("--api-key".to_string());
+            args.push(params.api_key.clone());
+        }
 
         if let Some(ctx) = params.ctx_size {
             args.push("--ctx-size".to_string());

@@ -186,6 +186,32 @@ pub async fn run_eval(
                 MockTurn::tool_call("c2", "finish", r#"{"summary":"mock harness dry-run"}"#),
             ]);
             run_eval_agent(&mock, &tools, tmp.path(), &meta.goal, max_steps).await
+        } else if model_profile == "local" && cfg.engine.mode == "managed" {
+            let paths = kodai_core::Paths::discover(&kodai_core::PathOpts {
+                workspace: Some(workspace.to_path_buf()),
+                portable: cfg.general.portable,
+                portable_root: None,
+                env_overrides: kodai_core::PathEnvOverrides::from_env(),
+            })?;
+            let approval = AutoApproveHandler;
+            match crate::local_cmds::run_local_engine_task(
+                &paths,
+                tmp.path(),
+                cfg,
+                &meta.goal,
+                None,
+                Some(max_steps),
+                Some(Mode::Ask),
+                &approval,
+                false,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            {
+                Ok(code) => (code == 0, max_steps, format!("local managed exit={code}")),
+                Err(err) => (false, 0, format!("local managed error: {err}")),
+            }
         } else {
             let provider = crate::build_provider(cfg, Some(model_profile), None)?;
             run_eval_agent(&provider, &tools, tmp.path(), &meta.goal, max_steps).await

@@ -132,6 +132,7 @@ pub struct Governor<S: MemorySource> {
     state: Pressure,
     calm_streak: u8,
     current_ctx: u32,
+    current_kv: KvType,
     history: VecDeque<MemSnapshot>,
 }
 
@@ -145,8 +146,19 @@ impl<S: MemorySource> Governor<S> {
             state: Pressure::Green,
             calm_streak: 0,
             current_ctx: initial_ctx.max(budget.min_ctx_size),
+            current_kv: KvType::F16,
             history: VecDeque::with_capacity(MAX_SAMPLE_HISTORY),
         }
+    }
+
+    /// Notify governor of the currently active engine KV type so `QuantizeKv` steps down cleanly.
+    pub fn set_current_kv(&mut self, kv: KvType) {
+        self.current_kv = kv;
+    }
+
+    /// Notify governor of the currently active context window size.
+    pub fn set_current_ctx(&mut self, ctx: u32) {
+        self.current_ctx = ctx.max(self.budget.min_ctx_size);
     }
 
     /// Current pressure tier.
@@ -217,19 +229,15 @@ impl<S: MemorySource> Governor<S> {
             self.calm_streak = 0;
         }
 
-        // Never emit mitigation actions when Green.
-        if self.state == Pressure::Green {
-            return Vec::new();
-        }
-
-        // Emit escalating actions when entering or staying under elevated pressure.
-        if self.state == prev && self.state == Pressure::Yellow {
+        // Never emit mitigation actions when Green, only emit when escalating to a higher tier
+        // so recovering or staying in Orange/Red never spams duplicate relaunch/hibernate actions.
+        if self.state == Pressure::Green || self.state <= prev {
             return Vec::new();
         }
         self.actions_for_state(self.state)
     }
 
-    fn actions_for_state(&self, state: Pressure) -> Vec<GovAction> {
+    fn actions_for_state(&mut self, state: Pressure) -> Vec<GovAction> {
         match state {
             Pressure::Green => Vec::new(),
             Pressure::Yellow => vec![
@@ -238,11 +246,17 @@ impl<S: MemorySource> Governor<S> {
                 GovAction::CompactEarly,
             ],
             Pressure::Orange => {
+                let next_kv = match self.current_kv {
+                    KvType::F16 => KvType::Q8_0,
+                    KvType::Q8_0 | KvType::Q4_0 => KvType::Q4_0,
+                };
+                self.current_kv = next_kv;
                 let next_ctx = (self.current_ctx / 2).max(self.budget.min_ctx_size);
+                self.current_ctx = next_ctx;
                 vec![
                     GovAction::PauseIndexing,
                     GovAction::LowerBatch,
-                    GovAction::QuantizeKv(KvType::Q8_0),
+                    GovAction::QuantizeKv(next_kv),
                     GovAction::ReduceCtxNextLoad(next_ctx),
                 ]
             }

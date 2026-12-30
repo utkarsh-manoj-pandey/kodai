@@ -44,7 +44,7 @@ dangerous_flags = ["-exec", "-execdir", "-ok", "-delete"]
 [[commands]]
 name = "git"
 effects = ["read", "write"]
-dangerous_flags = ["push", "--force", "-f", "reset --hard", "clean -fdx"]
+dangerous_flags = ["push", "--force", "-f", "reset", "clean"]
 
 [[commands]]
 name = "cargo"
@@ -161,3 +161,38 @@ dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc"]
 name = "cmd"
 effects = ["exec"]
 dangerous_flags = ["/c", "/k"]
+
+[[commands]]
+name = "irm"
+effects = ["network", "read"]
+
+[[commands]]
+name = "Invoke-RestMethod"
+effects = ["network", "read"]
+
+[[commands]]
+name = "Remove-Item"
+effects = ["delete"]
+dangerous_flags = ["-Recurse", "-r", "-Force"]
+
+[[commands]]
+name = "ri"
+effects = ["delete"]
+dangerous_flags = ["-Recurse", "-r", "-Force"]
+
+[[commands]]
+name = "rg"
+effects = ["read"]
+dangerous_flags = ["--pre", "--pre-glob"]
+
+[[commands]]
+name = "echo"
+effects = ["read"]
+
+[[commands]]
+name = "pwd"
+effects = ["read"]
+
+[[commands]]
+name = "wc"
+effects = ["read"]

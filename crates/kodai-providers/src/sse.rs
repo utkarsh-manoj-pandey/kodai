@@ -14,6 +14,79 @@ pub enum SseFrame {
     Done,
 }
 
+/// Maximum bytes buffered for an incomplete multi-byte UTF-8 sequence across TCP chunks.
+const MAX_PENDING_UTF8: usize = 8;
+
+/// Incremental UTF-8 decoder that buffers trailing partial multi-byte sequences across TCP chunks
+/// so characters split on packet boundaries are never corrupted into `U+FFFD`.
+#[derive(Debug, Default)]
+pub struct Utf8ChunkDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8ChunkDecoder {
+    /// Create a new decoder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Push raw bytes from a network chunk and return the newly decoded valid UTF-8 text.
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        let mut combined = if self.pending.is_empty() {
+            bytes
+        } else {
+            self.pending.extend_from_slice(bytes);
+            &self.pending
+        };
+        let mut out = String::with_capacity(combined.len());
+        loop {
+            match std::str::from_utf8(combined) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_len = err.valid_up_to();
+                    if valid_len > 0 {
+                        if let Ok(valid) = std::str::from_utf8(&combined[..valid_len]) {
+                            out.push_str(valid);
+                        }
+                    }
+                    match err.error_len() {
+                        Some(bad_len) => {
+                            out.push('\u{FFFD}');
+                            combined = &combined[valid_len + bad_len..];
+                        }
+                        None => {
+                            let tail = combined[valid_len..].to_vec();
+                            if tail.len() <= MAX_PENDING_UTF8 {
+                                self.pending = tail;
+                            } else {
+                                out.push('\u{FFFD}');
+                                self.pending.clear();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Flush any leftover bytes at EOF.
+    pub fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            String::new()
+        } else {
+            let leftover = std::mem::take(&mut self.pending);
+            String::from_utf8_lossy(&leftover).into_owned()
+        }
+    }
+}
+
 /// Incremental, bounded SSE parser handling arbitrary chunk boundaries.
 #[derive(Debug, Default)]
 pub struct SseParser {
@@ -132,5 +205,18 @@ mod tests {
         let huge = "a".repeat(MAX_SSE_BUFFER_BYTES + 1);
         let err = parser.push_chunk(&huge).expect_err("must enforce cap");
         assert!(err.to_string().contains("exceeded maximum"));
+    }
+
+    #[test]
+    fn utf8_decoder_preserves_multibyte_chars_across_chunks() {
+        let s = "hello — 🚀 world";
+        let b = s.as_bytes();
+        let mut dec = Utf8ChunkDecoder::new();
+        let mut out = String::new();
+        for chunk in b.chunks(2) {
+            out.push_str(&dec.push(chunk));
+        }
+        out.push_str(&dec.finish());
+        assert_eq!(out, s);
     }
 }

@@ -2,7 +2,9 @@
 //! and K4 structural edit tool (`structural_edit`).
 
 use std::fs;
-use std::path::Path;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use kodai_edit::{
@@ -12,11 +14,14 @@ use kodai_index::{
     extract_file, index_workspace, IndexController, IndexStore, IndexerConfig, LanguageId,
 };
 use kodai_providers::ToolSpec;
-use kodai_safety::Workspace;
+use kodai_safety::{open_verified_read, Access, FileFingerprint};
+use kodai_verify::{run_tiered_verify, ChangeSet, ToolchainsTable, VerifyCtx};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{RiskClass, Tool, ToolContext, ToolError, ToolOutput, MAX_READ_BYTES};
+use crate::{
+    RiskClass, Tool, ToolContext, ToolError, ToolOutput, MAX_READ_BYTES, MAX_TOOL_OUTPUT_BYTES,
+};
 
 fn ensure_index(workspace: &Path) -> Result<IndexStore, ToolError> {
     let mut store = IndexStore::open_workspace(workspace).map_err(|e| ToolError::Execution {
@@ -76,11 +81,31 @@ impl Tool for ReadSymbolTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let abs = ctx.resolve_existing_path(&parsed.path)?;
-        let content = fs::read_to_string(&abs).map_err(|e| ToolError::Execution {
-            message: format!("failed to read '{}': {e}", parsed.path),
+        let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
+        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
         })?;
-        let Some(lang) = LanguageId::from_path(&abs) else {
+        let meta = file.metadata().map_err(|e| ToolError::Execution {
+            message: format!("failed to stat '{}': {e}", parsed.path),
+        })?;
+        if meta.len() > MAX_READ_BYTES as u64 {
+            return Err(ToolError::Execution {
+                message: format!(
+                    "file '{}' exceeds {MAX_READ_BYTES} byte cap; use read_range instead",
+                    parsed.path
+                ),
+            });
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(MAX_READ_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| ToolError::Execution {
+                message: format!("failed to read '{}': {e}", parsed.path),
+            })?;
+        let content = String::from_utf8(bytes.clone()).map_err(|_| ToolError::Execution {
+            message: format!("'{}' is not valid UTF-8 text", parsed.path),
+        })?;
+        let Some(lang) = LanguageId::from_path(safe.as_path()) else {
             return Err(ToolError::Execution {
                 message: format!(
                     "unsupported language for '{}'; use read_range instead",
@@ -116,7 +141,8 @@ impl Tool for ReadSymbolTool {
                 ),
             });
         }
-        ctx.mark_read(&abs);
+        let fp = FileFingerprint::from_bytes_and_meta(&bytes, Some(&meta));
+        ctx.mark_read_safe(&safe, fp);
         let lines: Vec<&str> = content.lines().collect();
         let mut out = String::new();
         for sym in matched {
@@ -184,20 +210,31 @@ impl Tool for ReadRangeTool {
                 message: "start_line must be >= 1 and <= end_line".to_string(),
             });
         }
-        let abs = ctx.resolve_existing_path(&parsed.path)?;
-        let content = fs::read_to_string(&abs).map_err(|e| ToolError::Execution {
-            message: format!("failed to read '{}': {e}", parsed.path),
+        let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
+        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+            message: e.to_string(),
         })?;
-        ctx.mark_read(&abs);
+        let meta = file.metadata().map_err(|e| ToolError::Execution {
+            message: format!("failed to stat '{}': {e}", parsed.path),
+        })?;
+        if meta.len() <= MAX_READ_BYTES as u64 {
+            if let Ok(fp) = FileFingerprint::from_path(safe.as_path()) {
+                ctx.mark_read_safe(&safe, fp);
+            }
+        }
+        let reader = BufReader::with_capacity(16 * 1024, file);
         let mut out = String::new();
-        for (idx, line) in content.lines().enumerate() {
+        for (idx, line_res) in reader.lines().enumerate() {
             let line_no = idx + 1;
             if line_no < parsed.start_line {
                 continue;
             }
-            if line_no > parsed.end_line || out.len() >= MAX_READ_BYTES {
+            if line_no > parsed.end_line || out.len() >= MAX_TOOL_OUTPUT_BYTES {
                 break;
             }
+            let line = line_res.map_err(|_| ToolError::Execution {
+                message: format!("'{}' is not valid UTF-8 text", parsed.path),
+            })?;
             out.push_str(&format!("{line_no:>4} | {line}\n"));
         }
         Ok(ToolOutput::text(out))
@@ -256,7 +293,12 @@ impl Tool for SearchSymbolsTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let store = ensure_index(&ctx.workspace)?;
+        let ws_clone = ctx.workspace.clone();
+        let store = tokio::task::spawn_blocking(move || ensure_index(&ws_clone))
+            .await
+            .map_err(|e| ToolError::Execution {
+                message: e.to_string(),
+            })??;
         let hits = store
             .find_symbol(&parsed.query, parsed.fuzzy, parsed.limit)
             .map_err(|e| ToolError::Execution {
@@ -323,12 +365,22 @@ impl Tool for FindReferencesTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let store = ensure_index(&ctx.workspace)?;
+        let ws_clone = ctx.workspace.clone();
+        let store = tokio::task::spawn_blocking(move || ensure_index(&ws_clone))
+            .await
+            .map_err(|e| ToolError::Execution {
+                message: e.to_string(),
+            })??;
         let hits = store
             .find_references(&ctx.workspace, &parsed.symbol, parsed.limit)
             .map_err(|e| ToolError::Execution {
                 message: e.to_string(),
             })?;
+        // Never leak references inside protected/secret files.
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|h| ctx.resolve_safe(&h.path, Access::Read).is_ok())
+            .collect();
         if hits.is_empty() {
             return Ok(ToolOutput::text("No references found.".to_string()));
         }
@@ -361,8 +413,7 @@ impl Tool for StructuralEditTool {
 
     fn preview(&self, ctx: &ToolContext, args: &serde_json::Value) -> Option<String> {
         let intent: EditIntent = serde_json::from_value(args.clone()).ok()?;
-        let ws = Workspace::new(ctx.workspace.clone()).ok()?;
-        let compiled = compile_edit(&intent, &ws, None).ok()?;
+        let compiled = compile_edit(&intent, ctx.guard(), None).ok()?;
         Some(compiled.unified_diff)
     }
 
@@ -375,24 +426,34 @@ impl Tool for StructuralEditTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        if !matches!(intent, EditIntent::CreateFile { .. }) {
-            let abs = ctx.resolve_existing_path(intent.file())?;
-            if !ctx.was_read(&abs) {
-                return Err(ToolError::ReadBeforeWrite {
-                    path: intent.file().to_string(),
-                });
+        if let EditIntent::CreateFile { ref file, .. } = intent {
+            let safe = ctx.resolve_safe(file, Access::Create)?;
+            if safe.as_path().exists() {
+                ctx.verify_unchanged_for_write(&safe)?;
             }
+        } else {
+            let safe = ctx.resolve_safe(intent.file(), Access::Write)?;
+            ctx.verify_unchanged_for_write(&safe)?;
         }
-        let ws = Workspace::new(ctx.workspace.clone()).map_err(|e| ToolError::Execution {
+        let compiled =
+            compile_edit(&intent, ctx.guard(), None).map_err(|e| ToolError::Execution {
+                message: e.to_string(),
+            })?;
+        apply_edit(&compiled, ctx.guard()).map_err(|e| ToolError::Execution {
             message: e.to_string(),
         })?;
-        let compiled = compile_edit(&intent, &ws, None).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        apply_edit(&compiled, &ws).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        ctx.mark_read(&compiled.file);
+        let access = if compiled.file.exists() {
+            Access::Write
+        } else {
+            Access::Create
+        };
+        if let Ok(safe_after) = ctx.resolve_safe(&compiled.rel_path, access) {
+            let fp = FileFingerprint::from_bytes_and_meta(
+                compiled.new_content.as_bytes(),
+                fs::metadata(safe_after.as_path()).ok().as_ref(),
+            );
+            ctx.mark_created_safe(&safe_after, fp);
+        }
         let mut out = ToolOutput::text(format!(
             "Applied {} to {}.\n{}",
             intent.op_name(),
@@ -401,6 +462,73 @@ impl Tool for StructuralEditTool {
         ));
         out.preview = Some(compiled.unified_diff);
         Ok(out)
+    }
+}
+
+/// `verify` — K17 tiered verification tool (syntax/typecheck/lint/targeted/full tests).
+pub struct VerifyTool;
+
+#[derive(Deserialize)]
+struct VerifyArgs {
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default = "default_verify_tier")]
+    max_tier: u8,
+}
+
+fn default_verify_tier() -> u8 {
+    4
+}
+
+#[async_trait]
+impl Tool for VerifyTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "verify".to_string(),
+            description:
+                "Run K17 tiered verification (1=syntax, 2=typecheck, 3=lint, 4=targeted tests, 5=full tests)."
+                    .to_string(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "max_tier": { "type": "integer", "minimum": 1, "maximum": 5 }
+                }
+            }),
+        }
+    }
+
+    fn risk(&self, _args: &serde_json::Value) -> RiskClass {
+        RiskClass::Mutate
+    }
+
+    async fn run(
+        &self,
+        ctx: &ToolContext,
+        args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let parsed: VerifyArgs =
+            serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
+                message: e.to_string(),
+            })?;
+        let table = ToolchainsTable::load_default().map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })?;
+        let vctx = VerifyCtx {
+            workspace: ctx.workspace.clone(),
+            changes: ChangeSet {
+                files: parsed.files.into_iter().map(PathBuf::from).collect(),
+            },
+            timeout: Duration::from_secs(120),
+            overrides: Default::default(),
+        };
+        let report = run_tiered_verify(&vctx, &table, parsed.max_tier.clamp(1, 5))
+            .await
+            .map_err(|e| ToolError::Execution {
+                message: e.to_string(),
+            })?;
+        Ok(ToolOutput::text(report.format_for_agent()))
     }
 }
 

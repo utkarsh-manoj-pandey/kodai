@@ -143,17 +143,59 @@ pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
     }
 }
 
-async fn probe_default_provider(_ctx: &ProbeCtx) -> ProbeResult {
-    let base_url = std::env::var("KODAI_BASE_URL")
-        .ok()
-        .filter(|s| !s.is_empty())
+async fn probe_default_provider(ctx: &ProbeCtx) -> ProbeResult {
+    let env = EnvOverrides::from_env().unwrap_or_default();
+    let cfg = kodai_core::config::load(
+        &ctx.paths,
+        ctx.workspace.as_deref(),
+        &env,
+        &CliOverrides::default(),
+    )
+    .ok();
+    let default_key = cfg
+        .as_ref()
+        .map(|c| c.routing.default.as_str())
+        .unwrap_or("local");
+    let p_cfg = cfg.as_ref().and_then(|c| c.providers.get(default_key));
+    let local_only = cfg.as_ref().is_some_and(|c| c.general.local_only);
+
+    let base_url = p_cfg
+        .and_then(|p| p.base_url.clone())
+        .or_else(|| {
+            std::env::var("KODAI_BASE_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string());
-    let model = std::env::var("KODAI_MODEL")
+    if local_only && !crate::is_loopback_endpoint(&base_url) {
+        return ProbeResult {
+            name: "providers",
+            status: ProbeStatus::Warn,
+            detail: format!(
+                "skipped probing external endpoint '{base_url}' because general.local_only = true"
+            ),
+            fix: Some("Configure a local provider or disable local_only.".to_string()),
+        };
+    }
+
+    let model = p_cfg
+        .map(|p| p.model.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| std::env::var("KODAI_MODEL").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
+    let api_key = std::env::var("KODAI_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
+        .or_else(|| {
+            p_cfg
+                .and_then(|p| p.api_key_ref.as_deref())
+                .and_then(|r| r.strip_prefix("env:"))
+                .and_then(|var| std::env::var(var).ok())
+        });
     let Ok(provider) = OpenAiCompatProvider::new(OpenAiCompatConfig {
+        id: default_key.to_string(),
         base_url: base_url.clone(),
+        api_key,
         model,
         ..OpenAiCompatConfig::default()
     }) else {
@@ -161,7 +203,9 @@ async fn probe_default_provider(_ctx: &ProbeCtx) -> ProbeResult {
             name: "providers",
             status: ProbeStatus::Fail,
             detail: format!("failed to initialize provider client for {base_url}"),
-            fix: Some("Check KODAI_BASE_URL and TLS configuration.".to_string()),
+            fix: Some(
+                "Check provider base_url / KODAI_BASE_URL and TLS configuration.".to_string(),
+            ),
         };
     };
 

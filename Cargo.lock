@@ -922,12 +922,16 @@ dependencies = [
  "directories",
  "dunce",
  "futures-util",
+ "kodai-context",
+ "kodai-governor",
+ "kodai-index",
  "kodai-ledger",
  "kodai-providers",
  "kodai-safety",
  "kodai-shadow",
  "kodai-testutil",
  "kodai-tools",
+ "kodai-verify",
  "serde",
  "serde_json",
  "tempfile",
@@ -1069,6 +1073,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "globset",
+ "libc",
  "regex",
  "serde",
  "serde_json",
@@ -1123,6 +1128,7 @@ dependencies = [
  "kodai-index",
  "kodai-providers",
  "kodai-safety",
+ "kodai-verify",
  "regex",
  "serde",
  "serde_json",
@@ -1140,6 +1146,7 @@ version = "0.1.0"
 name = "kodai-verify"
 version = "0.1.0"
 dependencies = [
+ "kodai-sandbox",
  "regex",
  "serde",
  "serde_json",

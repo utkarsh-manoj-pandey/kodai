@@ -60,6 +60,7 @@ impl IndexWatcher {
 
         tokio::spawn(async move {
             let mut pending = BTreeSet::<PathBuf>::new();
+            let mut store_opt = IndexStore::open(&db_path).ok();
             loop {
                 tokio::select! {
                     () = task_cancel.cancelled() => break,
@@ -88,9 +89,12 @@ impl IndexWatcher {
                                 if controller.is_paused() {
                                     continue;
                                 }
-                                if let Ok(mut store) = IndexStore::open(&db_path) {
+                                if store_opt.is_none() {
+                                    store_opt = IndexStore::open(&db_path).ok();
+                                }
+                                if let Some(store) = store_opt.as_mut() {
                                     for path in std::mem::take(&mut pending) {
-                                        let _ = index_path(&workspace_root, &path, &mut store, &cfg);
+                                        let _ = index_path(&workspace_root, &path, store, &cfg);
                                     }
                                 }
                             }
@@ -122,6 +126,17 @@ impl Drop for IndexWatcher {
 fn should_ignore_path(path: &Path) -> bool {
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
-        matches!(s.as_ref(), ".git" | ".kodai" | "target" | "node_modules")
+        matches!(
+            s.as_ref(),
+            ".git"
+                | ".kodai"
+                | "target"
+                | "node_modules"
+                | ".venv"
+                | "venv"
+                | "dist"
+                | "build"
+                | "__pycache__"
+        )
     })
 }

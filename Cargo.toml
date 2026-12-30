@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/utkarsh/kodai"
+repository = "https://github.com/utkarsh-manoj-pandey/kodai"
 rust-version = "1.89"
 
 [workspace.lints.rust]
@@ -42,7 +42,7 @@ similar = "2.6"
 sysinfo = "0.33"
 tempfile = "3.14"
 thiserror = "2.0"
-tokio = { version = "1.42", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "fs"] }
+tokio = { version = "1.42", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "fs", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "0.8"
 tracing = "0.1"

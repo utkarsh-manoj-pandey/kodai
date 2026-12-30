@@ -1,4 +1,3 @@
-# Copy to .github/workflows/ci.yml  (verify action versions and runner labels against current GitHub docs)
 name: CI
 on:
   push:

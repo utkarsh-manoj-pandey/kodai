@@ -409,7 +409,11 @@ pub fn decide(req: &ActionRequest, ctx: &PolicyCtx) -> Decision {
         return Decision::Allow;
     }
 
-    if ctx.session_allowed_tools.contains(&req.tool) && ctx.mode != AutonomyMode::Plan {
+    // Sensitive actions still require confirmation even if the tool name was session-allowed.
+    if ctx.session_allowed_tools.contains(&req.tool)
+        && ctx.mode != AutonomyMode::Plan
+        && req.sensitive == SensitiveClass::None
+    {
         return Decision::Allow;
     }
 
@@ -496,12 +500,23 @@ pub fn save_project_approval(path: &Path, rule: &PermissionRule) -> Result<(), P
         });
     }
     let mut existing = if path.exists() {
-        let raw = fs::read_to_string(path).map_err(|e| PermissionError::TamperedStore {
-            reason: format!("cannot read '{}': {e}", path.display()),
-        })?;
-        toml::from_str::<ApprovalsFile>(&raw).map_err(|e| PermissionError::TamperedStore {
-            reason: format!("invalid approvals TOML: {e}"),
-        })?
+        let verified = load_project_approvals(path)?;
+        let mut approvals = Vec::with_capacity(verified.len());
+        for existing_rule in verified {
+            let exact_toml =
+                toml::to_string(&existing_rule).map_err(|e| PermissionError::InvalidRules {
+                    reason: format!("failed to re-serialize verified rule: {e}"),
+                })?;
+            let hash = sha256_hex(exact_toml.as_bytes());
+            approvals.push(PersistedApproval {
+                exact_rule_toml: exact_toml,
+                rule_sha256: hash,
+            });
+        }
+        ApprovalsFile {
+            version: 1,
+            approvals,
+        }
     } else {
         ApprovalsFile {
             version: 1,
@@ -529,9 +544,25 @@ pub fn save_project_approval(path: &Path, rule: &PermissionRule) -> Result<(), P
         toml::to_string_pretty(&existing).map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to serialize approvals file: {e}"),
         })?;
-    fs::write(path, serialized).map_err(|e| PermissionError::InvalidRules {
-        reason: format!("failed to write '{}': {e}", path.display()),
-    })?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|e| PermissionError::InvalidRules {
+            reason: format!("failed to create temp file in '{}': {e}", parent.display()),
+        })?;
+    use std::io::Write;
+    tmp.write_all(serialized.as_bytes())
+        .map_err(|e| PermissionError::InvalidRules {
+            reason: format!("failed to write temp approvals file: {e}"),
+        })?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| PermissionError::InvalidRules {
+            reason: format!("failed to fsync temp approvals file: {e}"),
+        })?;
+    tmp.persist(path)
+        .map_err(|e| PermissionError::InvalidRules {
+            reason: format!("failed to commit '{}': {}", path.display(), e.error),
+        })?;
     Ok(())
 }
 

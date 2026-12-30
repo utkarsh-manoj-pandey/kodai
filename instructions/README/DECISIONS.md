@@ -131,6 +131,11 @@
 **Decision.** Cache compiled `tree_sitter::Query` objects lazily per language via `OnceLock`, flush `index_workspace` in bounded 256-file transactions (`upsert_batch`, skipping deletes for newly inserted files), and index file stems in a `HashMap` inside `resolve_imports`.
 **Consequences.** 20,000-file synthetic repo indexing dropped from > 150 s to **2.54 s** with **26.02 MiB** peak RSS.
 
+## ADR-029: Pre-M06 hardening — unified safety boundary, `--api-key-file`, and live M02/M04/M05 wiring — Accepted — 2026-12-30
+**Context.** Full-repo audit before M06 surfaced disconnected M02/M04/M05 subsystems, `kodai-tools` duplicating weaker path checks, gitignored-file deletion risk in `kodai undo`, `--api-key` argv exposure, `cmdparse` newline/wrapper bypasses, unified-memory double counting, TSX query-cache aliasing, and stale root docs.
+**Decision.** Route all `kodai-tools` FS operations through `kodai_safety::Workspace`, pass sidecar keys via `0600` `--api-key-file`, preserve gitignored files via `git ls-files --cached --others --exclude-standard` in `kodai undo`, wire `PromptBuilder`/`RepoMap`/`ScaffoldPolicy`/compaction/`Budget`+`Usage`/`Governor`/`load_project_approvals`/`KillSwitch` into `kodai-core` and `kodai-cli`, keep `rust-toolchain.toml` on `stable` (matching `ci.yml` and local `rustc 1.98.1` without forcing duplicate downloads), and use `audit.anchor.json` when capping rotated audit files.
+**Consequences.** Zero new external dependencies; M02/M04/M05 controls are now enforced on the live execution path prior to M06 OS sandboxing.
+
 ---
 
 ## Template

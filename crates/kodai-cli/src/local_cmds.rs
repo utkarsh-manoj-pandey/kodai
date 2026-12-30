@@ -3,16 +3,16 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
-use kodai_core::config::AutoOrU64;
+use kodai_core::config::{AutoOrU64, BackendPreference};
 use kodai_core::{AgentConfig, AgentLoop, ApprovalHandler, Config, Mode, Paths, SessionStore};
 use kodai_engine::{
     backend_impl, benchmark_provider, find_system_llama_server, install_asset, now_unix_secs,
     probe_hardware, recommend_backend, BackendCapability, BackendKind, BackendProfile,
-    EngineManager, EngineManifest, EngineParams, EngineSupervisor, LocalEngineConfig,
-    LocalEngineProvider, SupervisorConfig,
+    EngineManager, EngineManifest, EngineParams, EngineSupervisor, IdleUnloader, KvCacheStore,
+    LocalEngineConfig, LocalEngineProvider, SupervisorConfig, DEFAULT_KV_CACHE_DISK_BYTES,
 };
 use kodai_ledger::AuditLog;
 use kodai_models::{
@@ -94,7 +94,10 @@ pub async fn run_engine_action(action: EngineAction, paths: &Paths) -> Result<i3
                     arch: std::env::consts::ARCH.to_string(),
                     backend: kind.to_string(),
                 })?;
-            let client = reqwest::Client::builder().build()?;
+            let client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(30))
+                .user_agent("kodai")
+                .build()?;
             let entry = install_asset(&mgr, &client, asset).await?;
             println!(
                 "Installed engine {} ({}) at {}",
@@ -132,7 +135,10 @@ pub async fn run_models_action(action: ModelsAction, paths: &Paths) -> Result<i3
 
     match action {
         ModelsAction::Pull { spec, yes, sha256 } => {
-            let client = reqwest::Client::builder().build()?;
+            let client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(30))
+                .user_agent("kodai")
+                .build()?;
             let rec = pull_model(&client, &reg, &models_dir, &spec, None, sha256, |pre| {
                 let size_mb = pre.size_bytes / (1024 * 1024);
                 println!("Model:   {}", pre.model_id);
@@ -253,8 +259,27 @@ pub async fn run_models_action(action: ModelsAction, paths: &Paths) -> Result<i3
         } => {
             let max_age_secs = max_age_days.map(|d| d * 86_400);
             if dry_run {
-                let list = reg.list()?;
-                println!("Would inspect {} registered model(s) (keep={keep}, max_age_days={max_age_days:?}).", list.len());
+                let candidates = reg.gc_candidates(keep, max_age_secs)?;
+                if candidates.is_empty() {
+                    println!("Dry run: no models eligible for garbage collection.");
+                } else {
+                    println!(
+                        "Dry run: would remove {} model(s) (keep={keep}, max_age_days={max_age_days:?}):",
+                        candidates.len()
+                    );
+                    for c in candidates {
+                        println!(
+                            "  - {} ({} MiB, {})",
+                            c.id,
+                            c.size_bytes / (1024 * 1024),
+                            if c.path.exists() {
+                                "stale"
+                            } else {
+                                "missing file"
+                            }
+                        );
+                    }
+                }
                 return Ok(0);
             }
             let removed = reg.gc(keep, max_age_secs, true)?;
@@ -376,8 +401,9 @@ pub async fn run_tune(paths: &Paths, model_arg: Option<&str>, json_out: bool) ->
         )
         .await;
         sup.shutdown();
-        if let Ok(entry) = res {
-            ranked.push(entry);
+        match res {
+            Ok(entry) => ranked.push(entry),
+            Err(err) => eprintln!("warn: benchmark failed for backend '{backend}': {err}"),
         }
     }
 
@@ -429,6 +455,7 @@ pub async fn run_local_engine_task(
     approval: &dyn ApprovalHandler,
     json_out: bool,
     prior_messages: Option<Vec<Message>>,
+    cancellation: CancellationToken,
 ) -> Result<i32> {
     let mod_reg = ModelRegistry::open_in_data_dir(&paths.data)?;
     let model_spec = model_override
@@ -458,10 +485,16 @@ pub async fn run_local_engine_task(
     }
 
     let mgr = EngineManager::new(&paths.data, &paths.cache);
-    let preferred_backend = BackendProfile::load(&paths.data)
-        .ok()
-        .flatten()
-        .and_then(|p| p.ranked.first().map(|r| r.backend));
+    let config_preferred_backend = match &cfg.engine.backend_preference {
+        BackendPreference::Auto => None,
+        BackendPreference::List(list) => list.iter().find_map(|s| BackendKind::from_str(s).ok()),
+    };
+    let preferred_backend = config_preferred_backend.or_else(|| {
+        BackendProfile::load(&paths.data)
+            .ok()
+            .flatten()
+            .and_then(|p| p.ranked.first().map(|r| r.backend))
+    });
     let resolved = mgr.resolve_engine(preferred_backend, true)?;
 
     let hw = probe_hardware(Some(&resolved.binary));
@@ -476,14 +509,27 @@ pub async fn run_local_engine_task(
         .as_ref()
         .map(|m| recommend(hw.ram_total_mb, hw.ram_available_mb, vram_free, m));
 
-    let chosen_backend = recommend_backend(&hw.devices, &[resolved.backend], std::env::consts::OS);
+    let chosen_backend = match config_preferred_backend {
+        Some(pref)
+            if backend_impl(pref)
+                .capability(std::env::consts::OS)
+                .is_supported() =>
+        {
+            pref
+        }
+        _ => recommend_backend(&hw.devices, &[resolved.backend], std::env::consts::OS),
+    };
     let mut sup_cfg = SupervisorConfig::new(resolved.binary, chosen_backend, model_path.clone());
     let ctx_size = match cfg.engine.context_size {
-        AutoOrU64::Fixed(n) => n as u32,
+        AutoOrU64::Fixed(n) => u32::try_from(n)
+            .map_err(|_| anyhow::anyhow!("engine.context_size ({n}) exceeds u32::MAX"))?,
         AutoOrU64::Auto => rec.as_ref().map(|r| r.ctx_size).unwrap_or(4096),
     };
     let gpu_layers = match cfg.engine.gpu_layers {
-        AutoOrU64::Fixed(n) => Some(n as u32),
+        AutoOrU64::Fixed(n) => Some(
+            u32::try_from(n)
+                .map_err(|_| anyhow::anyhow!("engine.gpu_layers ({n}) exceeds u32::MAX"))?,
+        ),
         AutoOrU64::Auto => {
             if chosen_backend == BackendKind::Cpu {
                 Some(0)
@@ -500,6 +546,16 @@ pub async fn run_local_engine_task(
         cfg.engine.kv_cache_type.clone()
     };
 
+    let slot_save_path = if cfg.engine.snapshot_prefix_cache {
+        let dir = mgr.kv_cache_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _kv_store = KvCacheStore::new(dir.clone(), DEFAULT_KV_CACHE_DISK_BYTES);
+        Some(dir)
+    } else {
+        None
+    };
+    let _idle_unloader = IdleUnloader::new(cfg.engine.idle_unload_minutes);
+
     sup_cfg.params = EngineParams {
         ctx_size: Some(ctx_size),
         gpu_layers,
@@ -509,10 +565,12 @@ pub async fn run_local_engine_task(
         } else {
             None
         },
+        slot_save_path,
         ..sup_cfg.params
     };
 
     let mut supervisor = EngineSupervisor::start(sup_cfg).await?;
+    let engine_pid = supervisor.pid();
     let provider_res = LocalEngineProvider::new(LocalEngineConfig::new(
         supervisor.base_url(),
         supervisor.api_key().to_string(),
@@ -531,7 +589,15 @@ pub async fn run_local_engine_task(
     let sessions = SessionStore::new(&paths.data);
     let audit_dir = paths.state.join("audit");
     let audit_log = AuditLog::open(&audit_dir).ok();
-    let mut agent = AgentLoop::new(&provider, &tools, approval, Some(&sessions));
+    let ram_mb = match cfg.budget.ram_mb {
+        AutoOrU64::Auto => None,
+        AutoOrU64::Fixed(mb) => Some(mb),
+    };
+    let mut agent = AgentLoop::new(&provider, &tools, approval, Some(&sessions))
+        .with_budget(crate::budget_from_config(cfg, max_steps_override))
+        .with_ram_budget_mb(ram_mb)
+        .with_local_only(cfg.general.local_only)
+        .with_engine_pid(Some(engine_pid));
     if let Some(ref al) = audit_log {
         agent = agent.with_audit_log(al);
     }
@@ -542,7 +608,7 @@ pub async fn run_local_engine_task(
                 workspace: workspace.to_path_buf(),
                 mode: mode_override.unwrap_or(cfg.general.mode),
                 max_steps: max_steps_override.unwrap_or(cfg.budget.max_steps),
-                cancellation: CancellationToken::new(),
+                cancellation,
             },
             task,
             prior_messages,

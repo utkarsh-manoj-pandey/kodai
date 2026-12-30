@@ -29,9 +29,16 @@ async fn main() {
             .expect("valid --port");
         let api_key = args
             .iter()
-            .position(|a| a == "--api-key")
+            .position(|a| a == "--api-key-file")
             .and_then(|i| args.get(i + 1))
-            .cloned()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .or_else(|| {
+                args.iter()
+                    .position(|a| a == "--api-key")
+                    .and_then(|i| args.get(i + 1))
+                    .cloned()
+            })
             .unwrap_or_default();
         run_fake_engine(port, api_key).await;
         return;
@@ -212,7 +219,7 @@ async fn run_supervisor_tests() {
     assert!(!process_exists(pid), "sidecar process {pid} still alive!");
 
     // 2. Drop safeguard test: dropping EngineSupervisor kills child process.
-    let cfg2 = SupervisorConfig::new(exe, BackendKind::Cpu, PathBuf::from("dummy.gguf"));
+    let cfg2 = SupervisorConfig::new(exe.clone(), BackendKind::Cpu, PathBuf::from("dummy.gguf"));
     let sup2 = EngineSupervisor::start(cfg2)
         .await
         .expect("start second fake engine");
@@ -223,6 +230,29 @@ async fn run_supervisor_tests() {
         !process_exists(pid2),
         "dropped sidecar process {pid2} leaked as orphan!"
     );
+
+    // 3. Crash-detection heartbeat test using KODAI_FAKE_CRASH=1.
+    std::env::set_var("KODAI_FAKE_CRASH", "1");
+    let mut cfg3 = SupervisorConfig::new(exe, BackendKind::Cpu, PathBuf::from("dummy.gguf"));
+    cfg3.startup_timeout = Duration::from_secs(5);
+    let mut sup3 = EngineSupervisor::start(cfg3)
+        .await
+        .expect("start crash test engine");
+    let mut crash_rx = sup3.subscribe();
+    let crashed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match crash_rx.recv().await {
+                Ok(EngineEvent::Crashed { .. }) | Ok(EngineEvent::Oom { .. }) => break true,
+                Ok(_) => continue,
+                Err(_) => break false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    std::env::remove_var("KODAI_FAKE_CRASH");
+    sup3.shutdown();
+    assert!(crashed, "expected supervisor to emit Crashed event");
 
     println!("supervisor_fake_engine: all assertions passed");
 }

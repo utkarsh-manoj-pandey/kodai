@@ -9,9 +9,11 @@ pub mod mem_cmd;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use kodai_core::config::AutoOrU64;
 use kodai_core::{
     init_logging, AgentConfig, AgentLoop, ApprovalHandler, AutoApproveHandler, CliOverrides,
     Config, DenyAllHandler, EnvOverrides, LogConfig, LogFormat, Mode, PathEnvOverrides, PathOpts,
@@ -19,10 +21,9 @@ use kodai_core::{
 };
 use kodai_ledger::{read_audit_records, verify_audit_dir, AuditLog};
 use kodai_providers::{CapabilityProfile, OpenAiCompatConfig, OpenAiCompatProvider};
-use kodai_safety::KillSwitch;
+use kodai_safety::{Budget, KillSwitch};
 use kodai_shadow::CheckpointManager;
 use kodai_tools::ToolRegistry;
-use tokio_util::sync::CancellationToken;
 
 /// Formatted version string including version, git hash, and target triple.
 #[must_use]
@@ -425,7 +426,13 @@ pub async fn run(cli: Cli) -> Result<i32> {
         log_file: Some(paths.log_file()),
         ..LogConfig::default()
     };
-    let _log_guard = init_logging(&log_cfg).ok();
+    let _log_guard = match init_logging(&log_cfg) {
+        Ok(g) => Some(g),
+        Err(err) => {
+            eprintln!("warn: logging disabled ({err})");
+            None
+        }
+    };
 
     match cli.command {
         Some(Command::Run {
@@ -591,6 +598,16 @@ async fn run_task(
         Box::new(DenyAllHandler)
     };
 
+    let kill_switch = KillSwitch::new();
+    let _stop_guard = kill_switch.spawn_stop_listener(&paths.state).ok();
+    let cancel_token = kill_switch.token();
+    let ks_sig = kill_switch.clone();
+    let _ctrlc_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            ks_sig.trigger_interrupt();
+        }
+    });
+
     let selected_key = provider_name.unwrap_or(&cfg.routing.default);
     let is_local_managed = cfg
         .providers
@@ -609,6 +626,7 @@ async fn run_task(
             approval.as_ref(),
             json_out,
             prior_messages,
+            cancel_token,
         )
         .await;
     }
@@ -619,7 +637,14 @@ async fn run_task(
 
     let audit_dir = paths.state.join("audit");
     let audit_log = AuditLog::open(&audit_dir).ok();
-    let mut agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions));
+    let ram_mb = match cfg.budget.ram_mb {
+        AutoOrU64::Auto => None,
+        AutoOrU64::Fixed(mb) => Some(mb),
+    };
+    let mut agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions))
+        .with_budget(budget_from_config(cfg, max_steps_override))
+        .with_ram_budget_mb(ram_mb)
+        .with_local_only(cfg.general.local_only);
     if let Some(ref al) = audit_log {
         agent = agent.with_audit_log(al);
     }
@@ -629,7 +654,7 @@ async fn run_task(
                 workspace: workspace.to_path_buf(),
                 mode: mode_override.unwrap_or(cfg.general.mode),
                 max_steps: max_steps_override.unwrap_or(cfg.budget.max_steps),
-                cancellation: CancellationToken::new(),
+                cancellation: cancel_token,
             },
             task,
             prior_messages,
@@ -658,6 +683,33 @@ async fn run_task(
     Ok(if outcome.finished { 0 } else { 4 })
 }
 
+/// Build a [`kodai_safety::Budget`] from effective [`Config`].
+pub(crate) fn budget_from_config(cfg: &Config, max_steps_override: Option<u32>) -> Budget {
+    Budget {
+        max_steps: max_steps_override.unwrap_or(cfg.budget.max_steps),
+        max_tokens: cfg.budget.max_tokens,
+        max_wall_clock: Duration::from_secs(u64::from(cfg.budget.max_minutes).saturating_mul(60)),
+        max_files_changed: cfg.budget.max_files_changed,
+        ..Budget::default()
+    }
+}
+
+/// Return true if `url` targets a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
+pub(crate) fn is_loopback_endpoint(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn build_provider(
     cfg: &Config,
     provider_name: Option<&str>,
@@ -666,10 +718,26 @@ fn build_provider(
     let key = provider_name.unwrap_or(&cfg.routing.default);
     let p_cfg = cfg.providers.get(key);
 
+    if let Some(p) = p_cfg {
+        if matches!(p.provider_type.as_str(), "anthropic" | "gemini") {
+            bail!(
+                "Provider type '{}' for '{key}' is not implemented yet (scheduled for M09).\nTry: configure an `openai-compatible` or `local-engine` provider.",
+                p.provider_type
+            );
+        }
+    }
+
     let base_url = p_cfg
         .and_then(|p| p.base_url.clone())
         .or_else(|| std::env::var("KODAI_BASE_URL").ok())
         .unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string());
+
+    if cfg.general.local_only && !is_loopback_endpoint(&base_url) {
+        bail!(
+            "Refusing external provider endpoint '{base_url}' because `general.local_only = true`.\n\
+             Try: use a local/loopback provider or disable `local_only` explicitly."
+        );
+    }
 
     let model = model_override
         .map(str::to_string)
@@ -677,16 +745,26 @@ fn build_provider(
         .or_else(|| std::env::var("KODAI_MODEL").ok())
         .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
 
-    let api_key = std::env::var("KODAI_API_KEY")
+    let api_key = match std::env::var("KODAI_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            p_cfg
-                .and_then(|p| p.api_key_ref.as_deref())
-                .and_then(|r| r.strip_prefix("env:"))
-                .and_then(|var| std::env::var(var).ok())
-        });
+    {
+        Some(k) => Some(k),
+        None => match p_cfg.and_then(|p| p.api_key_ref.as_deref()) {
+            Some(r) if r.starts_with("keychain:") => {
+                bail!(
+                    "OS keychain lookup ('{r}') is not implemented yet.\n\
+                     Try: set `KODAI_API_KEY` or change `api_key_ref` to `env:<VAR_NAME>`."
+                );
+            }
+            Some(r) => r
+                .strip_prefix("env:")
+                .and_then(|var| std::env::var(var).ok()),
+            None => None,
+        },
+    };
 
+    let is_local = is_loopback_endpoint(&base_url);
     let provider = OpenAiCompatProvider::new(OpenAiCompatConfig {
         id: key.to_string(),
         base_url,
@@ -694,6 +772,7 @@ fn build_provider(
         model: model.clone(),
         capabilities: CapabilityProfile {
             model,
+            is_local,
             ..CapabilityProfile::default()
         },
         ..OpenAiCompatConfig::default()

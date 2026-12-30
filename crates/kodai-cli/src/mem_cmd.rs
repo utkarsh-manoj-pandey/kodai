@@ -2,7 +2,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use kodai_core::{AgentConfig, AgentLoop, AutoApproveHandler, Mode};
@@ -49,7 +51,19 @@ pub async fn run_mem_regression(
     let mut sys = System::new();
     let pid = Pid::from_u32(std::process::id());
     let idle_bytes = sample_rss(&mut sys, pid);
-    let mut peak_bytes = idle_bytes;
+    let peak_tracker = Arc::new(AtomicU64::new(idle_bytes));
+    let stop_sampler = Arc::new(AtomicBool::new(false));
+    let sampler_peak = Arc::clone(&peak_tracker);
+    let sampler_stop = Arc::clone(&stop_sampler);
+    // Continuous 100 ms RSS sampler thread matching M05 §8 regression gate spec.
+    let sampler_handle = std::thread::spawn(move || {
+        let mut s = System::new();
+        while !sampler_stop.load(Ordering::Acquire) {
+            let rss = sample_rss(&mut s, pid);
+            sampler_peak.fetch_max(rss, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
     let start = Instant::now();
 
     let tmp = TempDir::new()?;
@@ -64,7 +78,7 @@ pub async fn run_mem_regression(
             format!("pub fn f_{i}(x: i32) -> i32 {{ x + {i} }}\n"),
         )?;
     }
-    peak_bytes = peak_bytes.max(sample_rss(&mut sys, pid));
+    peak_tracker.fetch_max(sample_rss(&mut sys, pid), Ordering::AcqRel);
     eprintln!(
         "[mem] generated {count} files in {} ms",
         start.elapsed().as_millis()
@@ -78,11 +92,11 @@ pub async fn run_mem_regression(
         &IndexerConfig::default(),
         &IndexController::new(),
     )?;
-    peak_bytes = peak_bytes.max(sample_rss(&mut sys, pid));
+    peak_tracker.fetch_max(sample_rss(&mut sys, pid), Ordering::AcqRel);
     eprintln!(
         "[mem] indexed {count} files in {} ms (peak_rss={:.2} MiB)",
         idx_t0.elapsed().as_millis(),
-        peak_bytes as f64 / (1024.0 * 1024.0)
+        peak_tracker.load(Ordering::Acquire) as f64 / (1024.0 * 1024.0)
     );
 
     let mock = MockProvider::new(vec![
@@ -104,7 +118,10 @@ pub async fn run_mem_regression(
             None,
         )
         .await?;
-    peak_bytes = peak_bytes.max(sample_rss(&mut sys, pid));
+    stop_sampler.store(true, Ordering::Release);
+    let _ = sampler_handle.join();
+    peak_tracker.fetch_max(sample_rss(&mut sys, pid), Ordering::AcqRel);
+    let peak_bytes = peak_tracker.load(Ordering::Acquire);
 
     let binary_bytes = std::env::current_exe()
         .ok()

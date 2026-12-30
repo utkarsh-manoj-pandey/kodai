@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use kodai_providers::sse::{SseFrame, SseParser};
+use kodai_providers::sse::{SseFrame, SseParser, Utf8ChunkDecoder};
 use kodai_providers::{
     estimate_tokens, CapabilityProfile, CompletionRequest, CompletionStream, Grammar, HealthStatus,
     LlmProvider, Message, ProviderError, Role, StreamEvent, TokenCount, ToolCallDelta, ToolSpec,
@@ -197,11 +197,19 @@ struct LocalToolFn<'a> {
 }
 
 #[derive(Deserialize)]
+struct ChunkError {
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ChunkPayload {
     #[serde(default)]
     choices: Vec<ChunkChoice>,
     #[serde(default)]
     usage: Option<ChunkUsage>,
+    #[serde(default)]
+    error: Option<ChunkError>,
 }
 
 #[derive(Deserialize)]
@@ -383,6 +391,7 @@ impl LlmProvider for LocalEngineProvider {
         tokio::spawn(async move {
             let mut byte_stream = resp.bytes_stream();
             let mut parser = SseParser::new();
+            let mut utf8 = Utf8ChunkDecoder::new();
             let mut saw_done = false;
 
             loop {
@@ -421,7 +430,10 @@ impl LlmProvider for LocalEngineProvider {
                     }
                 };
 
-                let chunk_str = String::from_utf8_lossy(&bytes);
+                let chunk_str = utf8.push(&bytes);
+                if chunk_str.is_empty() {
+                    continue;
+                }
                 let frames = match parser.push_chunk(&chunk_str) {
                     Ok(f) => f,
                     Err(e) => {
@@ -456,6 +468,13 @@ impl LlmProvider for LocalEngineProvider {
                                     return;
                                 }
                             };
+                            if let Some(err_payload) = parsed.error {
+                                let msg = err_payload.message.unwrap_or_else(|| {
+                                    "local engine reported stream error".to_string()
+                                });
+                                let _ = tx.send(Ok(StreamEvent::Error(msg))).await;
+                                return;
+                            }
                             if let Some(usage) = parsed.usage {
                                 let _ = tx
                                     .send(Ok(StreamEvent::Usage(Usage {
@@ -518,16 +537,16 @@ impl LlmProvider for LocalEngineProvider {
     }
 
     async fn count_tokens(&self, text: &str) -> Result<TokenCount, ProviderError> {
-        let res = self
+        let req_fut = self
             .client
             .post(self.tokenize_url())
             .header(CONTENT_TYPE, "application/json")
             .header(AUTHORIZATION, format!("Bearer {}", self.cfg.api_key))
             .json(&serde_json::json!({ "content": text }))
-            .send()
-            .await;
+            .send();
+        let res = timeout(Duration::from_secs(5), req_fut).await;
 
-        if let Ok(resp) = res {
+        if let Ok(Ok(resp)) = res {
             if resp.status().is_success() {
                 if let Ok(parsed) = resp.json::<TokenizeResponse>().await {
                     return Ok(TokenCount {

@@ -13,6 +13,8 @@ use thiserror::Error;
 
 /// Default maximum size of a single audit log file before rotation (4 MiB).
 pub const MAX_AUDIT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum number of rotated audit archive files retained on disk.
+pub const MAX_ROTATED_AUDIT_FILES: usize = 16;
 /// Genesis `prev_hash` for the first audit log file.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Fsync every N appended records.
@@ -142,6 +144,12 @@ struct AuditHeader {
     next_seq: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AuditAnchor {
+    carry_hash: String,
+    next_seq: u64,
+}
+
 /// Thread-safe, append-only, hash-chained audit logger.
 #[derive(Debug, Clone)]
 pub struct AuditLog {
@@ -189,6 +197,7 @@ impl AuditLog {
                 path: active_path.clone(),
                 source: e,
             })?;
+        restrict_file_mode_0600(&active_path);
 
         Ok(Self {
             inner: Arc::new(Mutex::new(AuditState {
@@ -313,7 +322,7 @@ pub fn read_audit_records(
             if line.trim().is_empty() {
                 continue;
             }
-            if serde_json::from_str::<AuditHeader>(&line).is_ok() {
+            if serde_json::from_str::<AuditHeader>(&line).is_ok_and(|h| h.header) {
                 continue;
             }
             let rec: AuditRecord = serde_json::from_str(&line).map_err(|e| AuditError::Codec {
@@ -339,8 +348,20 @@ pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
         });
     }
 
-    let mut expected_prev = GENESIS_HASH.to_string();
-    let mut expected_seq = 0u64;
+    let anchor_path = dir.join("audit.anchor.json");
+    let (mut expected_prev, mut expected_seq) = if anchor_path.exists() {
+        let raw_anchor = fs::read_to_string(&anchor_path).map_err(|e| AuditError::Io {
+            path: anchor_path.clone(),
+            source: e,
+        })?;
+        let anchor: AuditAnchor =
+            serde_json::from_str(&raw_anchor).map_err(|e| AuditError::Codec {
+                message: format!("corrupt audit anchor '{}': {e}", anchor_path.display()),
+            })?;
+        (anchor.carry_hash, anchor.next_seq)
+    } else {
+        (GENESIS_HASH.to_string(), 0u64)
+    };
     let mut records_verified = 0u64;
 
     for path in &files {
@@ -362,7 +383,19 @@ pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
                 continue;
             }
             if let Ok(hdr) = serde_json::from_str::<AuditHeader>(line) {
-                if hdr.header && (hdr.carry_hash != expected_prev || hdr.next_seq != expected_seq) {
+                if !hdr.header {
+                    return Ok(AuditVerifyReport {
+                        records_verified,
+                        files_checked: files.len(),
+                        valid: false,
+                        error: Some(format!(
+                            "invalid header marker (`header: false`) in '{}' line {}",
+                            path.display(),
+                            line_no + 1
+                        )),
+                    });
+                }
+                if hdr.carry_hash != expected_prev || hdr.next_seq != expected_seq {
                     return Ok(AuditVerifyReport {
                         records_verified,
                         files_checked: files.len(),
@@ -446,10 +479,10 @@ fn rotate_active_file(state: &mut AuditState) -> Result<(), AuditError> {
         source: e,
     })?;
 
-    // Find next rotation index.
+    // Find next rotation index (width-6 prevents lexicographical misordering past 9999).
     let mut idx = 1u64;
     loop {
-        let candidate = state.dir.join(format!("audit.{idx:04}.jsonl"));
+        let candidate = state.dir.join(format!("audit.{idx:06}.jsonl"));
         if !candidate.exists() {
             fs::rename(&state.active_path, &candidate).map_err(|e| AuditError::Io {
                 path: state.active_path.clone(),
@@ -460,6 +493,26 @@ fn rotate_active_file(state: &mut AuditState) -> Result<(), AuditError> {
         idx += 1;
     }
 
+    // Cap total retained rotated files so audit logs cannot grow unboundedly on disk.
+    // When pruning the oldest rotated file, advance `audit.anchor.json` from the next
+    // retained file's carry header (or its tail) so legitimate pruning stays verifiable.
+    let mut rotated = collect_rotated_only(&state.dir)?;
+    while rotated.len() > MAX_ROTATED_AUDIT_FILES {
+        let oldest = rotated.remove(0);
+        if let Ok((carry_hash, next_seq, _)) = read_tail_state(&oldest) {
+            let anchor = AuditAnchor {
+                carry_hash,
+                next_seq,
+            };
+            if let Ok(json) = serde_json::to_string(&anchor) {
+                let anchor_path = state.dir.join("audit.anchor.json");
+                let _ = fs::write(&anchor_path, json);
+                restrict_file_mode_0600(&anchor_path);
+            }
+        }
+        let _ = fs::remove_file(oldest);
+    }
+
     let mut new_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -468,6 +521,7 @@ fn rotate_active_file(state: &mut AuditState) -> Result<(), AuditError> {
             path: state.active_path.clone(),
             source: e,
         })?;
+    restrict_file_mode_0600(&state.active_path);
 
     let header = AuditHeader {
         header: true,
@@ -528,7 +582,7 @@ fn read_tail_state(path: &Path) -> Result<(String, u64, u64), AuditError> {
     Ok((prev_hash, next_seq, meta.len()))
 }
 
-fn collect_audit_files(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
+fn collect_rotated_only(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -547,11 +601,28 @@ fn collect_audit_files(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
         }
     }
     rotated.sort();
+    Ok(rotated)
+}
+
+fn collect_audit_files(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
+    let mut rotated = collect_rotated_only(dir)?;
     let active = dir.join("audit.jsonl");
     if active.exists() {
         rotated.push(active);
     }
     Ok(rotated)
+}
+
+fn restrict_file_mode_0600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 fn compute_record_hash(
@@ -700,5 +771,12 @@ mod tests {
         fs::write(&active, truncated).expect("write");
         let r3 = verify_audit_dir(dir.path()).expect("verify");
         assert!(!r3.valid);
+
+        // 4. Inject fake `header: false` line -> must fail verification.
+        let injected =
+            format!("{original}{{\"header\":false,\"carry_hash\":\"x\",\"next_seq\":0}}\n");
+        fs::write(&active, injected).expect("write");
+        let r4 = verify_audit_dir(dir.path()).expect("verify");
+        assert!(!r4.valid);
     }
 }

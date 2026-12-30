@@ -1,7 +1,10 @@
 //! Hardware detection, `--list-devices` parsing, and GPU Doctor diagnostics.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kodai_sandbox::spawn_in_process_tree;
 
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
@@ -286,14 +289,11 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
 
     let mut tool_probes = Vec::new();
     for (bin, args) in diagnostic_cmds {
-        if let Ok(out) = Command::new(bin).args(*args).output() {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            raw_text.push('\n');
-            raw_text.push_str(&combined);
+        if let Some((ok, combined)) = run_probe_cmd_timeout(bin, args, Duration::from_secs(5)) {
+            if !ok {
+                raw_text.push('\n');
+                raw_text.push_str(&combined);
+            }
             let first = combined
                 .lines()
                 .map(str::trim)
@@ -304,7 +304,7 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
                 .collect();
             tool_probes.push(DiagnosticToolResult {
                 tool: (*bin).to_string(),
-                available: out.status.success(),
+                available: ok,
                 summary: first,
             });
         }
@@ -364,6 +364,39 @@ pub fn recommend_backend(
     }
 
     BackendKind::Cpu
+}
+
+fn run_probe_cmd_timeout(bin: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut managed = spawn_in_process_tree(&mut cmd).ok()?;
+    let start = Instant::now();
+    loop {
+        match managed.child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = managed.force_kill_tree();
+                    return Some((false, format!("timed out after {}s", timeout.as_secs())));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = managed.force_kill_tree();
+                return None;
+            }
+        }
+    }
+    let out = managed.child.wait_with_output().ok()?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some((out.status.success(), combined))
 }
 
 #[cfg(test)]

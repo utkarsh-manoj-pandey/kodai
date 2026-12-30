@@ -341,6 +341,48 @@ impl KillSwitch {
         })
     }
 
+    /// Start a local stop listener in `state_dir` on non-Unix platforms (localhost TCP port file).
+    #[cfg(not(unix))]
+    pub fn spawn_stop_listener(&self, state_dir: &Path) -> std::io::Result<StopListenerGuard> {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        std::fs::create_dir_all(state_dir)?;
+        let port_path = Self::control_endpoint(state_dir);
+        let rt = tokio::runtime::Handle::try_current()
+            .map_err(|_| std::io::Error::other("no active tokio runtime for stop listener"))?;
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        std_listener.set_nonblocking(true)?;
+        let addr = std_listener.local_addr()?;
+        std::fs::write(&port_path, addr.to_string())?;
+        let _guard = rt.enter();
+        let listener = TcpListener::from_std(std_listener)?;
+
+        let ks = self.clone();
+        let path_clone = port_path.clone();
+        let handle = rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ks.token.cancelled() => break,
+                    res = listener.accept() => {
+                        if let Ok((mut stream, _)) = res {
+                            let mut buf = [0u8; 16];
+                            let _ = stream.read(&mut buf).await;
+                            ks.trigger_interrupt();
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&path_clone);
+        });
+
+        Ok(StopListenerGuard {
+            path: port_path,
+            handle,
+        })
+    }
+
     /// Send a stop signal to a running `kodai` instance in `state_dir`.
     #[cfg(unix)]
     pub async fn send_stop(state_dir: &Path) -> std::io::Result<()> {

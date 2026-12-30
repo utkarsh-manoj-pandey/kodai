@@ -14,4 +14,4 @@ Sandbox escapes, permission/policy bypass, path-confinement bypass, secret leaka
 Only the latest release (and `main`) receive fixes until 1.0 is established.
 
 ## Known limitations (documented, not vulnerabilities)
-See `README/docs/THREAT_MODEL.md` §6: weaker Windows sandbox confinement, best-effort command analysis, redaction cannot detect every secret format.
+See `instructions/README/docs/THREAT_MODEL.md` §6: weaker Windows sandbox confinement, best-effort command analysis, redaction cannot detect every secret format.

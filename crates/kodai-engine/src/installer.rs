@@ -20,8 +20,10 @@ use crate::manifest::{
 /// Maximum bytes read into memory per streaming SHA-256 / file-copy chunk.
 const IO_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Maximum ZIP central directory tail scan size (256 KiB).
-const MAX_ZIP_INSPECT_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum archive size inspected fully in RAM before falling back to listing command (4 MiB).
+const MAX_ZIP_INSPECT_BYTES: usize = 4 * 1024 * 1024;
+/// Idle timeout between streaming download chunks.
+const DOWNLOAD_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Validate a single archive entry path against zip-slip / traversal / absolute paths.
 pub fn validate_archive_entry_path(raw: &str, archive: &Path) -> Result<PathBuf, EngineError> {
@@ -328,7 +330,7 @@ fn inspect_via_listing_cmd(archive: &Path, format: ArchiveFormat) -> Result<(), 
             || trimmed.starts_with("Archive:")
             || trimmed.starts_with("Length")
             || trimmed.starts_with("----")
-            || trimmed.contains(" files")
+            || is_unzip_summary_line(trimmed)
         {
             continue;
         }
@@ -432,17 +434,55 @@ pub fn unpack_archive(
         });
     }
 
-    if dest_dir.exists() {
-        std::fs::remove_dir_all(dest_dir).map_err(|source| EngineError::Io {
-            op: "replace existing install dir",
+    // Move existing install aside first so a failed rename can roll back cleanly.
+    let backup = parent.join(format!(
+        ".backup-{}",
+        dest_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("engine")
+    ));
+    if backup.exists() {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    let had_existing = dest_dir.exists();
+    if had_existing {
+        std::fs::rename(dest_dir, &backup).map_err(|source| EngineError::Io {
+            op: "backup existing install dir",
             source,
         })?;
     }
-    std::fs::rename(&staging, dest_dir).map_err(|source| EngineError::Io {
-        op: "move unpacked engine into place",
-        source,
-    })?;
+    if let Err(source) = std::fs::rename(&staging, dest_dir) {
+        if had_existing {
+            let _ = std::fs::rename(&backup, dest_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(EngineError::Io {
+            op: "move unpacked engine into place",
+            source,
+        });
+    }
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
     Ok(())
+}
+
+fn is_unzip_summary_line(line: &str) -> bool {
+    let mut parts = line.split_whitespace();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    let Some(third) = parts.next() else {
+        return false;
+    };
+    first.bytes().all(|b| b.is_ascii_digit())
+        && second.bytes().all(|b| b.is_ascii_digit())
+        && (third == "file" || third == "files")
+        && parts.next().is_none()
 }
 
 /// Compute lowercase hex SHA-256 of `path` using bounded streaming reads.
@@ -541,7 +581,8 @@ pub async fn download_with_resume(
             source,
         })?;
     }
-    check_disk_space(dest_path, expected_bytes)?;
+    // Require space for both archive download and unpacked binaries.
+    check_disk_space(dest_path, expected_bytes.saturating_mul(2))?;
 
     let part_path = dest_path.with_extension("part");
     let existing_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
@@ -602,8 +643,21 @@ pub async fn download_with_resume(
     };
 
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|err| EngineError::Download {
+    loop {
+        let chunk_res = match tokio::time::timeout(DOWNLOAD_CHUNK_TIMEOUT, stream.next()).await {
+            Ok(Some(res)) => res,
+            Ok(None) => break,
+            Err(_) => {
+                return Err(EngineError::Download {
+                    url: url.to_string(),
+                    reason: format!(
+                        "download stalled for {}s without receiving data",
+                        DOWNLOAD_CHUNK_TIMEOUT.as_secs()
+                    ),
+                });
+            }
+        };
+        let bytes = chunk_res.map_err(|err| EngineError::Download {
             url: url.to_string(),
             reason: err.to_string(),
         })?;

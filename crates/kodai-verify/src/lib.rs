@@ -5,14 +5,14 @@
 pub mod diagnostics;
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kodai_sandbox::spawn_in_process_tree;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 pub use diagnostics::{
     parse_diagnostics, trim_verify_output, Diagnostic, MAX_TRIMMED_VERIFY_BYTES,
@@ -320,6 +320,10 @@ pub fn instantiate_argv(
         } else if part.contains("{test_filter}") {
             let f = changed_file?;
             let stem = f.file_stem()?.to_str()?;
+            // Avoid overly broad generic stems (`lib`, `main`, `mod`, `index`).
+            if matches!(stem, "lib" | "main" | "mod" | "index" | "__init__") {
+                return None;
+            }
             argv.push(part.replace("{test_filter}", stem));
         } else {
             argv.push(part.clone());
@@ -400,7 +404,8 @@ fn select_toolchain<'a>(
     detected.first()
 }
 
-/// Run an argv command directly (never via a shell string) with bounded output and timeout.
+/// Run an argv command directly inside an OS process tree (never via a shell string)
+/// with bounded output capture (draining excess to avoid SIGPIPE) and tree-killing timeout.
 pub async fn run_argv_bounded(
     cwd: &Path,
     tier: u8,
@@ -415,79 +420,138 @@ pub async fn run_argv_bounded(
             source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
         });
     };
-    let start = Instant::now();
-    let mut child = Command::new(prog)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| VerifyError::Spawn {
-            cmd: argv.join(" "),
+    let resolved_prog = resolve_cross_platform_prog(prog);
+    let cwd = cwd.to_path_buf();
+    let owned_args: Vec<String> = args.to_vec();
+    let cmd_label = argv.join(" ");
+    let toolchain = toolchain.to_string();
+    let diag_format = diag_format.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let mut cmd = Command::new(&resolved_prog);
+        cmd.args(&owned_args)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut managed = spawn_in_process_tree(&mut cmd).map_err(|source| VerifyError::Spawn {
+            cmd: cmd_label.clone(),
             source,
         })?;
 
-    let wait_res = tokio::time::timeout(timeout_dur, async {
-        let out_pipe = child.stdout.take();
-        let err_pipe = child.stderr.take();
-        let read_out = async {
-            let mut buf = Vec::new();
-            if let Some(out) = out_pipe {
-                let mut capped = out.take(MAX_VERIFY_RAW_BYTES as u64);
-                let _ = capped.read_to_end(&mut buf).await;
+        let out_handle = managed.child.stdout.take().map(spawn_bounded_pipe_reader);
+        let err_handle = managed.child.stderr.take().map(spawn_bounded_pipe_reader);
+
+        let status = loop {
+            match managed.child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if start.elapsed() >= timeout_dur {
+                        let _ = managed.terminate_tree(Duration::from_millis(500));
+                        return Err(VerifyError::Timeout {
+                            cmd: cmd_label,
+                            secs: timeout_dur.as_secs(),
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(source) => {
+                    let _ = managed.force_kill_tree();
+                    return Err(VerifyError::Spawn {
+                        cmd: cmd_label,
+                        source,
+                    });
+                }
             }
-            buf
         };
-        let read_err = async {
-            let mut buf = Vec::new();
-            if let Some(err) = err_pipe {
-                let mut capped = err.take(MAX_VERIFY_RAW_BYTES as u64);
-                let _ = capped.read_to_end(&mut buf).await;
+
+        let stdout_buf = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        let stderr_buf = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+        let mut combined = String::from_utf8_lossy(&stdout_buf).into_owned();
+        if !stderr_buf.is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
             }
-            buf
-        };
-        let (o, e, status) = tokio::join!(read_out, read_err, child.wait());
-        (o, e, status)
+            combined.push_str(&String::from_utf8_lossy(&stderr_buf));
+        }
+
+        let diagnostics = parse_diagnostics(&diag_format, &combined);
+        let trimmed_output = trim_verify_output(&combined, MAX_TRIMMED_VERIFY_BYTES);
+        let mut full_argv = Vec::with_capacity(1 + owned_args.len());
+        full_argv.push(resolved_prog);
+        full_argv.extend(owned_args);
+        Ok(VerifyOutcome {
+            tier,
+            toolchain,
+            passed: status.success(),
+            exit_code: status.code(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            command: full_argv,
+            diagnostics,
+            trimmed_output,
+        })
     })
-    .await;
+    .await
+    .map_err(|e| VerifyError::Spawn {
+        cmd: "verify worker".to_string(),
+        source: std::io::Error::other(e.to_string()),
+    })?
+}
 
-    let (stdout_buf, stderr_buf, status) = match wait_res {
-        Ok((o, e, Ok(s))) => (o, e, s),
-        Ok((_, _, Err(source))) => {
-            return Err(VerifyError::Spawn {
-                cmd: argv.join(" "),
-                source,
-            });
+fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
+    mut reader: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    // Retain up to MAX_VERIFY_RAW_BYTES, then drain and discard the rest
+                    // so the child never hits a spurious SIGPIPE/BrokenPipe.
+                    let remaining = MAX_VERIFY_RAW_BYTES.saturating_sub(kept.len());
+                    if remaining > 0 {
+                        let take = n.min(remaining);
+                        kept.extend_from_slice(&chunk[..take]);
+                    }
+                }
+            }
         }
-        Err(_) => {
-            let _ = child.kill().await;
-            return Err(VerifyError::Timeout {
-                cmd: argv.join(" "),
-                secs: timeout_dur.as_secs(),
-            });
-        }
-    };
+        kept
+    })
+}
 
-    let mut combined = String::from_utf8_lossy(&stdout_buf).into_owned();
-    if !stderr_buf.is_empty() {
-        if !combined.is_empty() {
-            combined.push('\n');
+fn resolve_cross_platform_prog(prog: &str) -> String {
+    if cfg!(windows) {
+        if prog == "python3" && !command_exists("python3") {
+            if command_exists("python") {
+                return "python".to_string();
+            }
+            if command_exists("py") {
+                return "py".to_string();
+            }
         }
-        combined.push_str(&String::from_utf8_lossy(&stderr_buf));
+        if prog == "npx" && !command_exists("npx") && command_exists("npx.cmd") {
+            return "npx.cmd".to_string();
+        }
+        if prog == "npm" && !command_exists("npm") && command_exists("npm.cmd") {
+            return "npm.cmd".to_string();
+        }
     }
+    prog.to_string()
+}
 
-    let diagnostics = parse_diagnostics(diag_format, &combined);
-    let trimmed_output = trim_verify_output(&combined, MAX_TRIMMED_VERIFY_BYTES);
-    Ok(VerifyOutcome {
-        tier,
-        toolchain: toolchain.to_string(),
-        passed: status.success(),
-        exit_code: status.code(),
-        duration_ms: start.elapsed().as_millis() as u64,
-        command: argv.to_vec(),
-        diagnostics,
-        trimmed_output,
+fn command_exists(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let p = dir.join(name);
+        p.is_file() || (cfg!(windows) && dir.join(format!("{name}.exe")).is_file())
     })
 }
 

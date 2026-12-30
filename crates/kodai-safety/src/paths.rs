@@ -328,6 +328,9 @@ fn build_case_insensitive_globset(patterns: &[String]) -> Result<GlobSet, PathDe
     })
 }
 
+/// Maximum tracked read-before-write fingerprints retained per workspace.
+pub const MAX_FINGERPRINTS: usize = 4_096;
+
 /// Workspace boundary and read-before-write state.
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -369,16 +372,26 @@ impl Workspace {
         Ok(self)
     }
 
-    /// Record a file fingerprint after reading `path`.
+    /// Record a file fingerprint after reading `path` (bounded to [`MAX_FINGERPRINTS`]).
     pub fn record_read(&self, path: &SafePath, fingerprint: FileFingerprint) {
         if let Ok(mut guard) = self.fingerprints.lock() {
+            if guard.len() >= MAX_FINGERPRINTS && !guard.contains_key(path.as_path()) {
+                if let Some(first_key) = guard.keys().next().cloned() {
+                    guard.remove(&first_key);
+                }
+            }
             guard.insert(path.as_path().to_path_buf(), fingerprint);
         }
     }
 
-    /// Record that `path` was created in this session.
+    /// Record that `path` was created in this session (bounded to [`MAX_FINGERPRINTS`]).
     pub fn record_created(&self, path: &SafePath, fingerprint: FileFingerprint) {
         if let Ok(mut guard) = self.created.lock() {
+            if guard.len() >= MAX_FINGERPRINTS && !guard.contains(path.as_path()) {
+                if let Some(first_key) = guard.iter().next().cloned() {
+                    guard.remove(&first_key);
+                }
+            }
             guard.insert(path.as_path().to_path_buf());
         }
         self.record_read(path, fingerprint);
@@ -465,7 +478,7 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let pre_meta = fs::symlink_metadata(p).map_err(|e| PathDenied::Io {
             input: p.display().to_string(),
             reason: format!("lstat failed: {e}"),
@@ -476,8 +489,15 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
                 reason: "target became a symlink before open (TOCTOU guard)".to_string(),
             });
         }
+        if !pre_meta.file_type().is_file() {
+            return Err(PathDenied::Io {
+                input: p.display().to_string(),
+                reason: "target is not a regular file (FIFO/device/directory refused)".to_string(),
+            });
+        }
         let file = OpenOptions::new()
             .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(p)
             .map_err(|e| PathDenied::Io {
                 input: p.display().to_string(),
@@ -487,7 +507,9 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
             input: p.display().to_string(),
             reason: format!("fstat failed: {e}"),
         })?;
-        if (pre_meta.dev(), pre_meta.ino()) != (post_meta.dev(), post_meta.ino()) {
+        if !post_meta.file_type().is_file()
+            || (pre_meta.dev(), pre_meta.ino()) != (post_meta.dev(), post_meta.ino())
+        {
             return Err(PathDenied::Io {
                 input: p.display().to_string(),
                 reason: "file identity (dev/ino) changed between check and open".to_string(),
@@ -533,6 +555,16 @@ pub fn atomic_write(target: &SafePath, bytes: &[u8]) -> Result<(), PathDenied> {
         input: dest.display().to_string(),
         reason: format!("failed to create parent directories: {e}"),
     })?;
+
+    // Guard against symlink swap of parent or destination between resolve() and persist().
+    if let Ok(meta) = fs::symlink_metadata(dest) {
+        if meta.file_type().is_symlink() {
+            return Err(PathDenied::Io {
+                input: dest.display().to_string(),
+                reason: "refusing to overwrite symlink target (TOCTOU guard)".to_string(),
+            });
+        }
+    }
 
     let existing_perms = fs::metadata(dest).ok().map(|m| m.permissions());
 
@@ -661,9 +693,27 @@ fn validate_raw_input(input: &str) -> Result<(), PathDenied> {
                 reason: format!("path segment '{seg}' is a reserved OS device name"),
             });
         }
+        // Reject Windows 8.3 short-name aliases (e.g. `PROGRA~1`, `ENV~1`) on Windows.
+        #[cfg(windows)]
+        if is_windows_short_name_alias(seg) {
+            return Err(PathDenied::InvalidSyntax {
+                input: input.to_string(),
+                reason: format!("path segment '{seg}' resembles a Windows 8.3 short-name alias"),
+            });
+        }
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_windows_short_name_alias(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    if let Some((prefix, digits)) = stem.rsplit_once('~') {
+        !prefix.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {

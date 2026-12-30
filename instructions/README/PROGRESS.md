@@ -4,7 +4,7 @@
 
 **Current milestone:** M06 (ready to start; M05 DONE with gaps)
 **Build mode:** AUTONOMOUS-BUILD (default; human may change)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-30
 
 ## Status legend
 `TODO` · `IN PROGRESS` · `DONE` · `DONE (with gaps)` · `NEEDS HUMAN TEST` · `BLOCKED` · `DEFERRED`
@@ -101,7 +101,8 @@
 - **Risks:** Cross-platform CI not yet run on GitHub Actions until pushed; Windows `\\?\` canonicalization mitigated via `dunce`.
 
 ## Known gaps / tech debt
-_(List anything deferred with a reason and a target milestone.)_
+- **Pre-M06 hardening completed (2026-12-30):** Fixed `kodai undo` gitignored-file preservation, unified `kodai-tools` on `kodai_safety::Workspace`, added `verify` tool, hardened `cmdparse`/`redact`/audit/session/installer/hardware/provider/models/index/edit/governor, wired M02/M04/M05 into `AgentLoop` & `kodai-cli`, switched sidecar auth to `--api-key-file`, added continuous 100 ms RSS sampler thread, and refreshed `README.md`/`AGENTS.md`/`CONTRIBUTING.md`/`SECURITY.md`/`CHECKER.md`.
+- **Remaining pre-M06/M10 gaps:** `crates/kodai-engine/assets/engines.json` checksums remain `pending-release-pin` until pinned against official `ggml-org/llama.cpp` releases; Windows `CreateProcessW(CREATE_SUSPENDED)` Job Object assignment and OS keychain (`keychain:...`) + native Anthropic/Gemini providers remain scheduled for M06/M09; `kodai eval mem` still runs its 100 ms `sysinfo` sampler in a background thread rather than a separate harness process.
 
 ## NEEDS HUMAN TEST list
 - Live Ollama / LM Studio / llama.cpp server run (`M01-LIVE-01`) → `docs/MANUAL_TESTS.md`

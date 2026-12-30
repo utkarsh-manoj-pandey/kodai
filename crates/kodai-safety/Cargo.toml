@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dependencies]
 dunce.workspace = true
 globset.workspace = true

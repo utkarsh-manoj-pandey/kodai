@@ -113,7 +113,20 @@ pub fn index_workspace(
         .add_custom_ignore_filename(".kodaiignore")
         .filter_entry(|e| {
             let name = e.file_name();
-            name != ".git" && name != ".kodai" && name != "target" && name != "node_modules"
+            !matches!(
+                name.to_str(),
+                Some(
+                    ".git"
+                        | ".kodai"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | "venv"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                )
+            )
         });
 
     for entry in walker.build().flatten() {

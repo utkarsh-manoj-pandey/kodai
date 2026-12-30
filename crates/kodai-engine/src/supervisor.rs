@@ -131,11 +131,13 @@ pub struct EngineSupervisor {
     pid: u32,
     port: u16,
     api_key: String,
+    api_key_file: Option<PathBuf>,
     backend: BackendKind,
     shutdown_grace: Duration,
     log_tail: BoundedLogTail,
     events_tx: broadcast::Sender<EngineEvent>,
     monitor_handle: Option<tokio::task::JoinHandle<()>>,
+    sys: Mutex<System>,
 }
 
 impl EngineSupervisor {
@@ -147,6 +149,8 @@ impl EngineSupervisor {
         cfg.params.host = "127.0.0.1".to_string();
         cfg.params.port = port;
         cfg.params.api_key = api_key.clone();
+        let api_key_file = write_ephemeral_api_key_file(port, &api_key)?;
+        cfg.params.api_key_file = Some(api_key_file.clone());
 
         let argv = EngineFlags::to_argv(&cfg.params);
         let mut cmd = Command::new(&cfg.binary);
@@ -155,9 +159,12 @@ impl EngineSupervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut managed = spawn_in_process_tree(&mut cmd).map_err(|source| EngineError::Io {
-            op: "spawn inference engine sidecar",
-            source,
+        let mut managed = spawn_in_process_tree(&mut cmd).map_err(|source| {
+            let _ = std::fs::remove_file(&api_key_file);
+            EngineError::Io {
+                op: "spawn inference engine sidecar",
+                source,
+            }
         })?;
         let pid = managed.child.id();
 
@@ -194,6 +201,7 @@ impl EngineSupervisor {
                     .map(|d| d.fix.clone())
                     .unwrap_or_else(|| "run `kodai doctor --gpu` or inspect logs.".to_string());
                 let _ = managed.force_kill_tree();
+                let _ = std::fs::remove_file(&api_key_file);
                 return Err(EngineError::StartupFailed {
                     backend: cfg.backend.to_string(),
                     reason: format!(
@@ -225,6 +233,7 @@ impl EngineSupervisor {
             if Instant::now() >= deadline {
                 let tail = log_tail.snapshot();
                 let _ = managed.terminate_tree(cfg.shutdown_grace);
+                let _ = std::fs::remove_file(&api_key_file);
                 return Err(EngineError::StartupFailed {
                     backend: cfg.backend.to_string(),
                     reason: format!(
@@ -292,11 +301,13 @@ impl EngineSupervisor {
             pid,
             port,
             api_key,
+            api_key_file: Some(api_key_file),
             backend: cfg.backend,
             shutdown_grace: cfg.shutdown_grace,
             log_tail,
             events_tx,
             monitor_handle: Some(monitor_handle),
+            sys: Mutex::new(System::new()),
         })
     }
 
@@ -364,10 +375,10 @@ impl EngineSupervisor {
         }
     }
 
-    /// Measure current RSS memory (bytes) of the sidecar child process via `sysinfo`.
+    /// Measure current RSS memory (bytes) of the sidecar child process via cached `sysinfo::System`.
     #[must_use]
     pub fn rss_bytes(&self) -> Option<u64> {
-        let mut sys = System::new();
+        let mut sys = self.sys.lock().ok()?;
         let pid = Pid::from_u32(self.pid);
         sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
         sys.process(pid).map(|p| p.memory())
@@ -384,6 +395,9 @@ impl EngineSupervisor {
             }
             let _ = self.events_tx.send(EngineEvent::Stopped);
         }
+        if let Some(kf) = self.api_key_file.take() {
+            let _ = std::fs::remove_file(kf);
+        }
     }
 }
 
@@ -395,7 +409,34 @@ impl Drop for EngineSupervisor {
         if let Some(mut managed) = self.child.take() {
             let _ = managed.force_kill_tree();
         }
+        if let Some(kf) = self.api_key_file.take() {
+            let _ = std::fs::remove_file(kf);
+        }
     }
+}
+
+fn write_ephemeral_api_key_file(port: u16, api_key: &str) -> Result<PathBuf, EngineError> {
+    let dir = std::env::temp_dir().join("kodai-engine-keys");
+    std::fs::create_dir_all(&dir).map_err(|source| EngineError::Io {
+        op: "create engine key directory",
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(format!("key-{}-{port}.tmp", std::process::id()));
+    std::fs::write(&path, api_key.as_bytes()).map_err(|source| EngineError::Io {
+        op: "write ephemeral engine api-key file",
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path)
 }
 
 fn spawn_pipe_drain<R: std::io::Read + Send + 'static>(

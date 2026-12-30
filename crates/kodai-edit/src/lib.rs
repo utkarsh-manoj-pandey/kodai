@@ -182,6 +182,29 @@ mod tests {
         assert_eq!(edited.new_content, "\tdelta\n\tepsilon\n");
     }
 
+    #[test]
+    fn rename_symbol_preserves_comments_and_strings() {
+        let tmp = TempDir::new().expect("tempdir");
+        let orig = "// call old_fn later\npub fn old_fn() -> &'static str {\n    \"old_fn\"\n}\npub fn caller() -> &'static str { old_fn() }\n";
+        fs::write(tmp.path().join("r.rs"), orig).expect("write");
+        let ws = test_ws(&tmp);
+
+        let edited = compile(
+            &EditIntent::RenameSymbol {
+                file: "r.rs".into(),
+                symbol: "old_fn".into(),
+                to: "new_fn".into(),
+            },
+            &ws,
+            None,
+        )
+        .expect("rename");
+        assert!(edited.new_content.contains("// call old_fn later"));
+        assert!(edited.new_content.contains("\"old_fn\""));
+        assert!(edited.new_content.contains("pub fn new_fn()"));
+        assert!(edited.new_content.contains("{ new_fn() }"));
+    }
+
     proptest! {
         #[test]
         fn valid_rust_body_replacements_never_introduce_syntax_errors(val in -1000i32..1000i32) {

@@ -88,7 +88,7 @@ mod tests {
         let safe = store
             .fts_search("add_nums: (foo*) \"bar\"", 10)
             .expect("safe fts");
-        assert!(safe.is_empty() || !safe.is_empty());
+        assert!(safe.len() <= 10);
 
         // Rename helper.rs -> math.rs and remove
         fs::rename(

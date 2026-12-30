@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -36,6 +37,7 @@ struct KvIndexFile {
 pub struct KvCacheStore {
     dir: PathBuf,
     max_disk_bytes: u64,
+    lock: Arc<Mutex<()>>,
 }
 
 impl KvCacheStore {
@@ -45,6 +47,7 @@ impl KvCacheStore {
         Self {
             dir: cache_dir,
             max_disk_bytes,
+            lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -83,8 +86,13 @@ impl KvCacheStore {
         format!("{}.bin", Self::key_hash(key))
     }
 
-    /// Record that `key` was written with `size_bytes`, then evict LRU entries exceeding cap.
+    /// Record that `key` was written with `size_bytes`, prune orphaned `.bin` files,
+    /// then evict LRU entries exceeding cap.
     pub fn record_saved(&self, key: &SnapshotKey, size_bytes: u64) -> Result<Vec<String>, String> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "kv cache lock poisoned".to_string())?;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let mut index = self.load_index();
         let hash = Self::key_hash(key);
@@ -97,14 +105,24 @@ impl KvCacheStore {
                 last_access_secs: now,
             },
         );
+        self.prune_orphans(&index);
         let evicted = self.evict_lru(&mut index);
         self.save_index(&index)?;
         Ok(evicted)
     }
 
+    /// Check whether `key`'s snapshot file exists on disk without mutating LRU state.
+    #[must_use]
+    pub fn exists(&self, key: &SnapshotKey) -> bool {
+        self.dir.join(Self::filename_for(key)).exists()
+    }
+
     /// Record that `key` exists on disk and update its LRU timestamp.
     #[must_use]
     pub fn touch_if_present(&self, key: &SnapshotKey) -> bool {
+        let Ok(_guard) = self.lock.lock() else {
+            return false;
+        };
         let filename = Self::filename_for(key);
         let full = self.dir.join(&filename);
         if !full.exists() {
@@ -123,6 +141,23 @@ impl KvCacheStore {
         );
         let _ = self.save_index(&index);
         true
+    }
+
+    fn prune_orphans(&self, index: &KvIndexFile) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("bin") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if !index.entries.contains_key(stem) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
 
     /// Evict oldest entries until total size fits within `max_disk_bytes`.
@@ -177,7 +212,11 @@ impl KvCacheStore {
 
     fn save_index(&self, index: &KvIndexFile) -> Result<(), String> {
         let json = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-        std::fs::write(self.index_path(), json).map_err(|e| e.to_string())
+        let tmp = self
+            .dir
+            .join(format!(".kv_index.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, self.index_path()).map_err(|e| e.to_string())
     }
 }
 
@@ -246,7 +285,7 @@ impl KvSnapshot for LlamaSlotKvSnapshot {
 
     async fn restore(&self, key: &SnapshotKey) -> Result<bool, String> {
         let filename = KvCacheStore::filename_for(key);
-        if !self.store.touch_if_present(key) {
+        if !self.store.exists(key) {
             return Ok(false);
         }
         let url = format!("{}/slots/{}?action=restore", self.base_url, self.slot_id);
@@ -266,6 +305,8 @@ impl KvSnapshot for LlamaSlotKvSnapshot {
         if !resp.status().is_success() {
             return Ok(false);
         }
+        // Only bump LRU timestamp after HTTP restore actually succeeds.
+        let _ = self.store.touch_if_present(key);
         Ok(true)
     }
 }

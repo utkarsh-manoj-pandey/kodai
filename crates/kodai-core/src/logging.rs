@@ -121,6 +121,11 @@ impl RotatingFileWriter {
             fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         let current_bytes = file.metadata()?.len();
         Ok(Self {
             inner: Arc::new(Mutex::new(RotatingState {
@@ -153,6 +158,11 @@ impl RotatingFileWriter {
             .write(true)
             .truncate(true)
             .open(&state.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&state.path, fs::Permissions::from_mode(0o600));
+        }
         state.current_bytes = 0;
         Ok(())
     }
@@ -168,12 +178,16 @@ impl Write for RotatingFileWriter {
             .inner
             .lock()
             .map_err(|_| io::Error::other("log writer mutex poisoned"))?;
-        if state.current_bytes + buf.len() as u64 > state.max_bytes {
+        let text = String::from_utf8_lossy(buf);
+        let redacted = redact_secrets(&text);
+        let bytes = redacted.as_bytes();
+        if state.current_bytes + bytes.len() as u64 > state.max_bytes {
             Self::rotate_locked(&mut state)?;
         }
-        let written = state.file.write(buf)?;
-        state.current_bytes += written as u64;
-        Ok(written)
+        state.file.write_all(bytes)?;
+        state.current_bytes += bytes.len() as u64;
+        // Report original slice length consumed to satisfy `io::Write` callers (`tracing_subscriber`).
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -282,5 +296,19 @@ mod tests {
         assert!(rotated_path(&log_path, 1).exists());
         assert!(rotated_path(&log_path, 2).exists());
         assert!(!rotated_path(&log_path, 3).exists());
+    }
+
+    #[test]
+    fn rotating_writer_redacts_secrets_automatically() {
+        let tmp = TempDir::new().expect("tempdir");
+        let log_path = tmp.path().join("kodai.log");
+        let mut writer = RotatingFileWriter::new(log_path.clone(), 4096, 1).expect("writer");
+        writer
+            .write_all(b"INFO connecting with OPENAI_API_KEY=sk-proj-1234567890abcdef\n")
+            .expect("write");
+        writer.flush().expect("flush");
+        let content = fs::read_to_string(&log_path).expect("read");
+        assert!(!content.contains("1234567890abcdef"));
+        assert!(content.contains("[REDACTED]"));
     }
 }

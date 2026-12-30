@@ -11,11 +11,15 @@ blake3.workspace = true
 directories.workspace = true
 dunce.workspace = true
 futures-util.workspace = true
+kodai-context = { path = "../kodai-context" }
+kodai-governor = { path = "../kodai-governor" }
+kodai-index = { path = "../kodai-index" }
 kodai-ledger = { path = "../kodai-ledger" }
 kodai-providers = { path = "../kodai-providers" }
 kodai-safety = { path = "../kodai-safety" }
 kodai-shadow = { path = "../kodai-shadow" }
 kodai-tools = { path = "../kodai-tools" }
+kodai-verify = { path = "../kodai-verify" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -180,6 +180,7 @@ impl IndexStore {
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
              PRAGMA mmap_size = {SQLITE_MMAP_BYTES};
              PRAGMA cache_size = {SQLITE_CACHE_KIB};
              PRAGMA foreign_keys = ON;
@@ -405,8 +406,18 @@ impl IndexStore {
                 op: "begin resolve_imports tx",
                 source,
             })?;
+        // Clear stale resolved edges before recomputing so deleted/renamed targets never linger.
+        tx.execute("UPDATE imports SET resolved_file_id = NULL", [])
+            .map_err(|source| IndexError::Database {
+                op: "clear stale resolved_file_id",
+                source,
+            })?;
         let mut by_stem: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut by_path: HashMap<&str, i64> = HashMap::with_capacity(files.len());
+        let mut path_by_id: HashMap<i64, &str> = HashMap::with_capacity(files.len());
         for (id, path) in &files {
+            by_path.insert(path.as_str(), *id);
+            path_by_id.insert(*id, path.as_str());
             if let Some(stem) = Path::new(path).file_stem().and_then(|s| s.to_str()) {
                 by_stem.entry(stem.to_string()).or_default().push(*id);
             }
@@ -420,7 +431,9 @@ impl IndexStore {
                     source,
                 })?;
             for (rowid, src_file_id, target) in pending {
-                let matched = match_import_target_fast(&target, src_file_id, &by_stem);
+                let src_path = path_by_id.get(&src_file_id).copied().unwrap_or("");
+                let matched =
+                    match_import_target_fast(&target, src_path, src_file_id, &by_path, &by_stem);
                 if matched.is_some() {
                     upd.execute(params![matched, rowid]).map_err(|source| {
                         IndexError::Database {
@@ -567,7 +580,7 @@ impl IndexStore {
         }
 
         // Full fuzzy edit-distance pass across a bounded symbol slice.
-        let candidates = self.all_symbols(2_000)?;
+        let candidates = self.all_symbols(10_000)?;
         let query_lower = name.to_ascii_lowercase();
         let max_dist = (query_lower.len() / 2).clamp(1, 3);
         let mut scored: Vec<(usize, SymbolRecord)> = candidates
@@ -982,13 +995,70 @@ fn upsert_file_in_tx(
 
 fn match_import_target_fast(
     target: &str,
+    src_path: &str,
     src_file_id: i64,
+    by_path: &HashMap<&str, i64>,
     by_stem: &HashMap<String, Vec<i64>>,
 ) -> Option<i64> {
-    let cleaned = target.trim().replace("::", "/").replace('.', "/");
+    let trimmed = target.trim();
+    // Handle relative JS/TS/Python imports (`./foo`, `./foo.ts`, `../utils`) first.
+    if trimmed.starts_with("./") || trimmed.starts_with("../") {
+        let base_dir = Path::new(src_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        let joined = normalize_joined_rel(base_dir, trimmed);
+        if let Some(id) = by_path.get(joined.as_str()) {
+            if *id != src_file_id {
+                return Some(*id);
+            }
+        }
+        for ext in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "py"] {
+            let cand = format!("{joined}.{ext}");
+            if let Some(id) = by_path.get(cand.as_str()) {
+                if *id != src_file_id {
+                    return Some(*id);
+                }
+            }
+            let idx_cand = format!("{joined}/index.{ext}");
+            if let Some(id) = by_path.get(idx_cand.as_str()) {
+                if *id != src_file_id {
+                    return Some(*id);
+                }
+            }
+        }
+    }
+
+    let cleaned = trimmed.replace("::", "/").replace('.', "/");
     let last_seg = cleaned.rsplit('/').find(|s| !s.is_empty() && *s != "*")?;
+    // Avoid spurious cross-repo matches on ultra-generic file stems.
+    if matches!(
+        last_seg,
+        "index" | "mod" | "lib" | "main" | "ts" | "js" | "py" | "rs" | "go"
+    ) {
+        return None;
+    }
     let ids = by_stem.get(last_seg)?;
     ids.iter().copied().find(|id| *id != src_file_id)
+}
+
+fn normalize_joined_rel(base_dir: &Path, rel: &str) -> String {
+    let mut parts: Vec<String> = base_dir
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    for seg in rel.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = parts.pop();
+            }
+            other => parts.push(other.to_string()),
+        }
+    }
+    parts.join("/")
 }
 
 /// Turn arbitrary text into a safe FTS5 MATCH query (quoted tokens joined by spaces).

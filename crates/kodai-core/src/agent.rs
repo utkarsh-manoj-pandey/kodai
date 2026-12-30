@@ -1,18 +1,22 @@
 //! Minimal M01 agent loop: complete -> parse tool calls -> approve -> checkpoint -> execute -> observe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use kodai_context::{compact_deterministic, Focus, RepoMap};
+use kodai_governor::{Budget as GovBudget, GovAction, Governor, MemorySource, SysinfoMemorySource};
+use kodai_index::{IndexController, IndexStore};
 use kodai_ledger::{AuditEventKind, AuditLog};
 use kodai_providers::{
-    CompletionRequest, Grammar, LlmProvider, Message, ProviderError, Role, StreamEvent, ToolCall,
+    estimate_tokens, CompletionRequest, Grammar, LlmProvider, Message, ProviderError, Role,
+    StreamEvent, ToolCall, Usage,
 };
 use kodai_safety::{
-    decide, ActionRequest, AutonomyMode, Budget, BudgetUsage, Decision, LoopDetector, PolicyCtx,
-    SensitiveClass,
+    decide, load_project_approvals, ActionRequest, AutonomyMode, Budget, BudgetUsage, Decision,
+    LoopDetector, PolicyCtx, RuleSet, SensitiveClass, TaintState,
 };
 use kodai_shadow::CheckpointManager;
 use kodai_tools::{RiskClass, ToolContext, ToolRegistry};
@@ -21,11 +25,14 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Mode;
-use crate::prompt::{build_stable_system_prompt, build_tool_call_json_schema, wrap_untrusted_data};
+use crate::prompt::{build_tool_call_json_schema, wrap_untrusted_data, PromptBuilder};
+use crate::scaffold::{policy_for, sanitize_model_output, ModelFamily};
 use crate::session::{SessionRecord, SessionStore};
 
 /// Maximum consecutive tool-argument repair retries before aborting.
 const MAX_REPAIR_RETRIES: u32 = 3;
+/// Maximum bytes read from `KODAI.md` / `AGENTS.md` into the stable prompt prefix.
+const MAX_PROJECT_INSTRUCTIONS_BYTES: usize = 4 * 1024;
 
 /// Decision returned by an [`ApprovalHandler`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,13 +156,20 @@ pub enum AgentError {
     Cancelled,
 }
 
-/// M01/M02 autonomous agent loop with safety policy, budget, loop detector, and audit log.
+/// M01–M05 autonomous agent loop with safety policy, full resource budgets, K3 scaffold dial,
+/// K9 prefix-stable prompts, deterministic compaction, K1 RAM Governor, and hash-chained audit log.
 pub struct AgentLoop<'a> {
     provider: &'a dyn LlmProvider,
     tools: &'a ToolRegistry,
     approval: &'a dyn ApprovalHandler,
     sessions: Option<&'a SessionStore>,
     audit: Option<&'a AuditLog>,
+    budget: Option<Budget>,
+    ram_budget_mb: Option<u64>,
+    scaffold_dial: Option<u8>,
+    local_only: bool,
+    engine_pid: Option<u32>,
+    index_controller: Option<IndexController>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -173,6 +187,12 @@ impl<'a> AgentLoop<'a> {
             approval,
             sessions,
             audit: None,
+            budget: None,
+            ram_budget_mb: None,
+            scaffold_dial: None,
+            local_only: false,
+            engine_pid: None,
+            index_controller: None,
         }
     }
 
@@ -180,6 +200,48 @@ impl<'a> AgentLoop<'a> {
     #[must_use]
     pub fn with_audit_log(mut self, audit: &'a AuditLog) -> Self {
         self.audit = Some(audit);
+        self
+    }
+
+    /// Attach a full [`Budget`] (steps, tokens, wall clock, files changed, bytes written).
+    #[must_use]
+    pub fn with_budget(mut self, budget: Budget) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// Override the K1 RAM Governor budget in MiB (`None` = auto-compute).
+    #[must_use]
+    pub fn with_ram_budget_mb(mut self, ram_mb: Option<u64>) -> Self {
+        self.ram_budget_mb = ram_mb;
+        self
+    }
+
+    /// Override the K3 static scaffold dial (`0..=10`).
+    #[must_use]
+    pub fn with_scaffold_dial(mut self, dial: Option<u8>) -> Self {
+        self.scaffold_dial = dial.map(|d| d.min(10));
+        self
+    }
+
+    /// Disallow cloud fallback actions in the RAM Governor (`local_only` mode).
+    #[must_use]
+    pub fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
+    }
+
+    /// Monitor a managed local engine sidecar PID inside the K1 RAM Governor.
+    #[must_use]
+    pub fn with_engine_pid(mut self, pid: Option<u32>) -> Self {
+        self.engine_pid = pid;
+        self
+    }
+
+    /// Attach a shared [`IndexController`] so the K1 Governor can pause indexing under pressure.
+    #[must_use]
+    pub fn with_index_controller(mut self, ctrl: IndexController) -> Self {
+        self.index_controller = Some(ctrl);
         self
     }
 
@@ -203,15 +265,42 @@ impl<'a> AgentLoop<'a> {
 
         let caps = self.provider.capabilities();
         let native_tools = caps.supports_native_tools;
-        let grammar_schema = if !native_tools && caps.supports_grammar {
+        let dial = self
+            .scaffold_dial
+            .unwrap_or(if caps.is_local { 4 } else { 7 });
+        let scaffold = policy_for(dial, caps);
+        let family = ModelFamily::detect(&caps.model);
+        let grammar_schema = if (!native_tools && caps.supports_grammar)
+            || (scaffold.grammar_tools && caps.supports_grammar)
+        {
             Some(Grammar::JsonSchema(build_tool_call_json_schema(
                 &self.tools.names(),
             )))
         } else {
             None
         };
-        let sys_prompt =
-            build_stable_system_prompt(&cfg.workspace, cfg.mode, &self.tools.names(), native_tools);
+
+        let mut project_instructions = load_project_instructions(&cfg.workspace);
+        project_instructions.push_str("\nMODEL GUIDANCE: ");
+        project_instructions.push_str(family.system_hint());
+        let examples = family.few_shot_examples(scaffold.fewshot_count);
+        if !examples.is_empty() {
+            project_instructions.push('\n');
+            project_instructions.push_str(examples);
+        }
+        let repo_map_header = load_existing_repo_map(&cfg.workspace, goal, 400);
+        let prompt_builder = PromptBuilder {
+            project_instructions,
+            repo_map_header,
+        };
+        let prompt_parts = prompt_builder.build(
+            &cfg.workspace,
+            cfg.mode,
+            &self.tools.names(),
+            native_tools,
+            goal,
+        );
+        let stable_prefix_hash = prompt_parts.prefix_hash_hex();
 
         let mut messages = match prior_messages {
             Some(mut prev) => {
@@ -219,7 +308,7 @@ impl<'a> AgentLoop<'a> {
                 prev
             }
             None => vec![
-                Message::text(Role::System, sys_prompt),
+                Message::text(Role::System, prompt_parts.stable_prefix.clone()),
                 Message::text(Role::User, goal),
             ],
         };
@@ -227,23 +316,95 @@ impl<'a> AgentLoop<'a> {
         let mut steps = 0_u32;
         let mut repair_retries = 0_u32;
         let mut finished = false;
+        let mut outcome_label = "step_limit";
         let mut summary = String::new();
-        let budget = Budget {
-            max_steps: cfg.max_steps,
-            ..Budget::default()
-        };
+        let mut budget = self.budget.clone().unwrap_or_default();
+        budget.max_steps = cfg.max_steps;
         let mut usage = BudgetUsage::default();
+        let mut modified_files = HashSet::<String>::new();
         let mut loop_detector = LoopDetector::default();
+
+        // Load verified persisted project approvals (fail closed if tampered).
+        let approvals_path = cfg.workspace.join(".kodai").join("approvals.toml");
+        let rules = match load_project_approvals(&approvals_path) {
+            Ok(loaded) => RuleSet::from_rules(loaded).unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "ignoring tampered/invalid project approvals store");
+                RuleSet::default()
+            }
+        };
         let mut policy_ctx = PolicyCtx {
             mode: match cfg.mode {
                 Mode::Plan => AutonomyMode::Plan,
                 Mode::Ask => AutonomyMode::Ask,
                 Mode::Auto => AutonomyMode::Auto,
             },
+            rules,
+            taint: TaintState::clean(),
             ..PolicyCtx::default()
         };
 
+        // Initialize K1 RAM Governor for this run.
+        let mut mem_src = SysinfoMemorySource::new(self.engine_pid);
+        let initial_snap = mem_src.snapshot();
+        let gov_budget = match self.ram_budget_mb {
+            Some(mb) => GovBudget::from_mb(mb, !self.local_only),
+            None => GovBudget::compute_auto(
+                initial_snap.sys_total,
+                initial_snap.sys_available,
+                !self.local_only,
+            ),
+        };
+        let mut governor = Governor::new(mem_src, gov_budget, caps.context_window as u32);
+
         while steps < cfg.max_steps {
+            // Check K1 RAM Governor before starting each step.
+            let gov_actions = governor.tick();
+            if !gov_actions.is_empty() {
+                for action in &gov_actions {
+                    match action {
+                        GovAction::PauseIndexing => {
+                            if let Some(ctrl) = &self.index_controller {
+                                ctrl.pause();
+                            }
+                        }
+                        GovAction::CompactEarly => {
+                            compact_middle_messages(
+                                &mut messages,
+                                goal,
+                                scaffold.ctx_budget_tokens / 4,
+                            );
+                        }
+                        GovAction::CheckpointAndPause => {
+                            if checkpoint_id.is_none() {
+                                if let Ok(cp) =
+                                    checkpoints.create(&format!("kodai paused (RAM): {goal}"))
+                                {
+                                    checkpoint_id = Some(cp.id);
+                                }
+                            }
+                            let msg = "Paused due to high memory pressure (K1 RAM Governor). Free RAM and resume with `kodai session resume`.";
+                            if let Some(audit) = self.audit {
+                                let _ = audit.append(
+                                    &session_id,
+                                    AuditEventKind::BudgetStop {
+                                        reason: msg.to_string(),
+                                    },
+                                );
+                            }
+                            summary = msg.to_string();
+                            outcome_label = "ram_paused";
+                            finished = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if outcome_label == "ram_paused" {
+                    break;
+                }
+            }
+
             if let Err(exceeded) = budget.check(&usage) {
                 if let Some(audit) = self.audit {
                     let _ = audit.append(
@@ -254,6 +415,7 @@ impl<'a> AgentLoop<'a> {
                     );
                 }
                 summary = exceeded.to_string();
+                outcome_label = "budget_exceeded";
                 break;
             }
             if cfg.cancellation.is_cancelled() {
@@ -270,6 +432,15 @@ impl<'a> AgentLoop<'a> {
             steps += 1;
             usage.steps = steps;
 
+            // Keep prompt within small-model context window via deterministic compaction.
+            let est_prompt_tokens: usize = messages
+                .iter()
+                .map(|m| estimate_tokens(&m.content).tokens + 4)
+                .sum();
+            if est_prompt_tokens > scaffold.ctx_budget_tokens && messages.len() > 6 {
+                compact_middle_messages(&mut messages, goal, scaffold.ctx_budget_tokens / 3);
+            }
+
             let req = CompletionRequest {
                 messages: messages.clone(),
                 tools: if native_tools {
@@ -278,12 +449,23 @@ impl<'a> AgentLoop<'a> {
                     None
                 },
                 grammar: grammar_schema.clone(),
+                max_tokens: scaffold.step_max_tokens,
+                cache_key: Some(stable_prefix_hash.clone()),
                 cancellation: cfg.cancellation.clone(),
                 ..CompletionRequest::default()
             };
 
             let mut stream = self.provider.complete(req).await?;
-            let (assistant_text, tool_calls) = collect_stream(&mut stream).await?;
+            let (assistant_text, tool_calls, turn_usage) = collect_stream(&mut stream).await?;
+            let turn_tokens = if turn_usage.prompt_tokens > 0 || turn_usage.completion_tokens > 0 {
+                turn_usage
+                    .prompt_tokens
+                    .saturating_add(turn_usage.completion_tokens)
+            } else {
+                let out_tok = estimate_tokens(&assistant_text).tokens as u64;
+                (est_prompt_tokens as u64).saturating_add(out_tok)
+            };
+            usage.tokens = usage.tokens.saturating_add(turn_tokens);
 
             let parsed_calls = if !tool_calls.is_empty() {
                 tool_calls
@@ -399,16 +581,23 @@ impl<'a> AgentLoop<'a> {
                 repair_retries = 0;
 
                 let risk = tool.risk(&args_val);
+                let target_path = args_val
+                    .get("path")
+                    .or_else(|| args_val.get("file"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let sensitive = if tc.name == "verify" {
+                    SensitiveClass::ShellSideEffect
+                } else {
+                    SensitiveClass::None
+                };
                 let action_req = ActionRequest {
                     tool: tc.name.clone(),
                     argv0: None,
                     args: Vec::new(),
-                    path: args_val
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
+                    path: target_path.clone(),
                     is_mutating: risk != RiskClass::ReadOnly,
-                    sensitive: SensitiveClass::None,
+                    sensitive,
                 };
                 policy_ctx.session_allowed_tools = always_allowed.clone();
                 if let Some(audit) = self.audit {
@@ -494,9 +683,31 @@ impl<'a> AgentLoop<'a> {
                 let args_norm = tc.arguments_json.clone();
                 match tool.run(&tool_ctx, args_val).await {
                     Ok(out) => {
+                        if tc.name == "verify" {
+                            usage.commands_run = usage.commands_run.saturating_add(1);
+                        } else if risk != RiskClass::ReadOnly {
+                            if let Some(p) = &target_path {
+                                modified_files.insert(p.clone());
+                                usage.files_changed = modified_files.len() as u32;
+                            }
+                            usage.bytes_written =
+                                usage.bytes_written.saturating_add(out.content.len() as u64);
+                        }
                         if out.is_finish {
                             summary = out.content.clone();
                             finished = true;
+                            outcome_label = "completed";
+                            if let Some(audit) = self.audit {
+                                let _ = audit.append(
+                                    &session_id,
+                                    AuditEventKind::ToolResult {
+                                        tool: tc.name.clone(),
+                                        ok: true,
+                                        summary: format!("{} bytes", out.content.len()),
+                                    },
+                                );
+                            }
+                            break;
                         }
                         if let Some(audit) = self.audit {
                             let _ = audit.append(
@@ -524,7 +735,8 @@ impl<'a> AgentLoop<'a> {
                                 );
                             }
                             summary = loop_msg;
-                            finished = true;
+                            outcome_label = "loop_stopped";
+                            finished = false;
                             break;
                         }
                         let wrapped = wrap_untrusted_data(
@@ -550,7 +762,7 @@ impl<'a> AgentLoop<'a> {
                 }
             }
 
-            if finished {
+            if finished || outcome_label == "loop_stopped" {
                 break;
             }
         }
@@ -559,7 +771,9 @@ impl<'a> AgentLoop<'a> {
             summary = format!("Stopped after reaching max_steps ({}).", cfg.max_steps);
         }
 
-        let outcome_label = if finished { "completed" } else { "step_limit" };
+        if finished {
+            outcome_label = "completed";
+        }
         self.persist_session(
             &session_id,
             started_at,
@@ -600,11 +814,69 @@ impl<'a> AgentLoop<'a> {
     }
 }
 
+fn load_project_instructions(workspace: &Path) -> String {
+    for name in ["KODAI.md", "AGENTS.md"] {
+        let p = workspace.join(name);
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            let trimmed = if raw.len() > MAX_PROJECT_INSTRUCTIONS_BYTES {
+                let mut end = MAX_PROJECT_INSTRUCTIONS_BYTES;
+                while end > 0 && !raw.is_char_boundary(end) {
+                    end -= 1;
+                }
+                &raw[..end]
+            } else {
+                &raw
+            };
+            return wrap_untrusted_data(&format!("file:{name}"), "project_instructions", trimmed);
+        }
+    }
+    String::new()
+}
+
+fn load_existing_repo_map(workspace: &Path, goal: &str, budget_tokens: usize) -> String {
+    let db = workspace.join(".kodai").join("index.db");
+    if !db.exists() {
+        return String::new();
+    }
+    let Ok(store) = IndexStore::open(&db) else {
+        return String::new();
+    };
+    let focus = Focus {
+        goal: goal.to_string(),
+        touched_files: Vec::new(),
+        focus_files: Vec::new(),
+    };
+    RepoMap::render(&store, budget_tokens, &focus).unwrap_or_default()
+}
+
+fn compact_middle_messages(messages: &mut Vec<Message>, goal: &str, target_tokens: usize) {
+    if messages.len() <= 6 {
+        return;
+    }
+    let keep_tail = 4;
+    let tail_start = messages.len() - keep_tail;
+    let middle = &messages[2..tail_start];
+    if middle.is_empty() {
+        return;
+    }
+    let compacted = compact_deterministic(middle, goal, None, target_tokens.max(128));
+    let mut updated = Vec::with_capacity(3 + keep_tail);
+    updated.push(messages[0].clone());
+    updated.push(messages[1].clone());
+    updated.push(Message::text(
+        Role::User,
+        format!("[COMPACTED HISTORY]\n{compacted}"),
+    ));
+    updated.extend_from_slice(&messages[tail_start..]);
+    *messages = updated;
+}
+
 async fn collect_stream(
     stream: &mut kodai_providers::CompletionStream,
-) -> Result<(String, Vec<ToolCall>), ProviderError> {
+) -> Result<(String, Vec<ToolCall>, Usage), ProviderError> {
     let mut text = String::new();
     let mut calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut usage = Usage::default();
 
     while let Some(ev) = stream.next().await {
         match ev? {
@@ -620,7 +892,11 @@ async fn collect_stream(
                 entry.2.push_str(&delta.arguments_delta);
             }
             StreamEvent::Error(e) => return Err(ProviderError::Server { message: e }),
-            StreamEvent::Usage(_) | StreamEvent::Done { .. } => {}
+            StreamEvent::Usage(u) => {
+                usage.prompt_tokens = usage.prompt_tokens.max(u.prompt_tokens);
+                usage.completion_tokens = usage.completion_tokens.max(u.completion_tokens);
+            }
+            StreamEvent::Done { .. } => {}
         }
     }
 
@@ -637,7 +913,7 @@ async fn collect_stream(
         })
         .collect();
 
-    Ok((text, tool_calls))
+    Ok((text, tool_calls, usage))
 }
 
 #[derive(Deserialize)]
@@ -647,10 +923,12 @@ struct JsonTextToolCall {
     args: serde_json::Value,
 }
 
-/// Parse fallback `{"tool": "...", "args": {...}}` from assistant text (tolerating code fences and prose).
+/// Parse fallback `{"tool": "...", "args": {...}}` from assistant text (sanitizing `<think>`
+/// blocks, markdown fences, and surrounding chatter first).
 #[must_use]
 pub fn parse_json_in_text_tool_call(text: &str) -> Option<ToolCall> {
-    let trimmed = text.trim();
+    let sanitized = sanitize_model_output(text);
+    let trimmed = sanitized.clean.trim();
     if let Ok(parsed) = serde_json::from_str::<JsonTextToolCall>(trimmed) {
         return Some(ToolCall {
             id: "text_call_0".to_string(),
@@ -659,7 +937,7 @@ pub fn parse_json_in_text_tool_call(text: &str) -> Option<ToolCall> {
         });
     }
 
-    // Search for a `{ ... }` JSON object inside markdown fences or prose.
+    // Search for a `{ ... }` JSON object inside remaining prose.
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
     if end <= start {
@@ -683,10 +961,41 @@ mod tests {
 
     #[test]
     fn parses_json_in_text_with_fences_and_prose() {
-        let raw = "Sure, I will read the file:\n```json\n{\"tool\": \"read_file\", \"args\": {\"path\": \"src/main.rs\"}}\n```\n";
+        let raw = "<think>{\"ignored\": true}</think>\nSure, I will read the file:\n```json\n{\"tool\": \"read_file\", \"args\": {\"path\": \"src/main.rs\"}}\n```\n";
         let tc = parse_json_in_text_tool_call(raw).expect("parse fallback");
         assert_eq!(tc.name, "read_file");
         assert!(tc.arguments_json.contains("src/main.rs"));
+    }
+
+    #[tokio::test]
+    async fn agent_loop_detects_repeat_loop_with_finished_false() {
+        let tmp = TempDir::new().expect("tempdir");
+        fs::write(tmp.path().join("a.txt"), "hello").expect("write");
+        let provider = MockProvider::new(vec![
+            MockTurn::tool_call("1", "read_file", r#"{"path":"a.txt"}"#),
+            MockTurn::tool_call("2", "read_file", r#"{"path":"a.txt"}"#),
+            MockTurn::tool_call("3", "read_file", r#"{"path":"a.txt"}"#),
+        ]);
+        let tools = ToolRegistry::with_builtins();
+        let agent = AgentLoop::new(&provider, &tools, &AutoApproveHandler, None);
+        let outcome = agent
+            .run(
+                &AgentConfig {
+                    workspace: tmp.path().to_path_buf(),
+                    mode: Mode::Ask,
+                    max_steps: 10,
+                    cancellation: CancellationToken::new(),
+                },
+                "loop test",
+                None,
+            )
+            .await
+            .expect("run");
+        assert!(
+            !outcome.finished,
+            "loop abort must not report finished=true"
+        );
+        assert!(outcome.summary.contains("loop detected"));
     }
 
     #[tokio::test]

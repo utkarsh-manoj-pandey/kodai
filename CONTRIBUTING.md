@@ -3,7 +3,7 @@
 Thanks for helping! Kodai is MIT-licensed and built around three pillars: **low RAM**, **cross-platform**, **any GPU**.
 
 ## Ground rules
-- Read `README/00_START_HERE.md` and `README/21_ai_builder_rules.md` (they apply to humans too).
+- Read `instructions/README/00_START_HERE.md` and `instructions/README/21_ai_builder_rules.md` (they apply to humans too).
 - Every PR states its **RAM impact**, **cross-platform impact**, and **safety impact** (see the PR template).
 - Tests ship with code. Safety-critical code needs adversarial/property tests.
 - No telemetry, no hidden network calls, no secrets in the repo.
@@ -11,7 +11,7 @@ Thanks for helping! Kodai is MIT-licensed and built around three pillars: **low 
 
 ## Dev setup
 ```bash
-git clone https://github.com/<owner>/kodai && cd kodai
+git clone https://github.com/utkarsh-manoj-pandey/kodai.git && cd kodai
 cargo build
 cargo test --workspace
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
@@ -27,7 +27,7 @@ By contributing you agree your contribution is licensed under the MIT License. S
 Open an issue using the *Original feature proposal* template. State the pillar served, RAM cost, cross-platform notes, and an acceptance test idea.
 
 ## Hardware testing
-GPU/OS-specific results are very welcome: follow `README/docs/MANUAL_TESTS.md` and attach results (use the `needs-hardware-testing` label).
+GPU/OS-specific results are very welcome: follow `instructions/README/docs/MANUAL_TESTS.md` and attach results (use the `needs-hardware-testing` label).
 
 ## Code of Conduct
 Participation is governed by `CODE_OF_CONDUCT.md`.

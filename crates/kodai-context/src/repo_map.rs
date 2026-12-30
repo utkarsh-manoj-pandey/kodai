@@ -79,7 +79,7 @@ impl RepoMap {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let symbols = store.all_symbols(10_000)?;
+        let symbols = store.all_symbols(50_000)?;
         let imports = store.all_imports()?;
 
         let mut sym_by_file: BTreeMap<String, Vec<SymbolRecord>> = BTreeMap::new();

@@ -5,12 +5,13 @@
 pub mod builtin;
 pub mod index_tools;
 
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use kodai_providers::ToolSpec;
+use kodai_safety::{resolve, Access, FileFingerprint, PathDenied, SafePath, Workspace};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -35,115 +36,74 @@ pub enum RiskClass {
     Destructive,
 }
 
-/// Shared execution context passed to tools.
+/// Shared execution context passed to tools, backed by [`kodai_safety::Workspace`].
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     /// Canonical workspace root.
     pub workspace: PathBuf,
-    /// Files read or created in this session (for read-before-write enforcement).
-    read_files: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Shared safety guard enforcing path confinement, protected paths, and read-before-write hashes.
+    guard: Workspace,
 }
 
 impl ToolContext {
     /// Create a new [`ToolContext`] rooted at `workspace`.
     pub fn new(workspace: PathBuf) -> Result<Self, ToolError> {
-        let canonical = dunce::canonicalize(&workspace).map_err(|e| ToolError::InvalidArgs {
-            message: format!("workspace '{}' is not accessible: {e}", workspace.display()),
-        })?;
+        let guard = Workspace::new(workspace).map_err(map_path_denied)?;
+        let root = guard.root.clone();
         Ok(Self {
-            workspace: canonical,
-            read_files: Arc::new(Mutex::new(HashSet::new())),
+            workspace: root,
+            guard,
         })
     }
 
-    /// Record that `rel_or_abs` was read or created in this session.
-    pub fn mark_read(&self, path: &Path) {
-        if let Ok(mut guard) = self.read_files.lock() {
-            guard.insert(path.to_path_buf());
-        }
-    }
-
-    /// Check whether `path` has been read or created in this session.
+    /// Borrow the underlying [`kodai_safety::Workspace`] guard.
     #[must_use]
-    pub fn was_read(&self, path: &Path) -> bool {
-        self.read_files
-            .lock()
-            .map(|g| g.contains(path))
-            .unwrap_or(false)
+    pub fn guard(&self) -> &Workspace {
+        &self.guard
     }
 
-    /// Resolve a user/model-supplied relative path safely inside [`Self::workspace`].
+    /// Record a verified read fingerprint for `path`.
+    pub fn mark_read_safe(&self, safe: &SafePath, fingerprint: FileFingerprint) {
+        self.guard.record_read(safe, fingerprint);
+    }
+
+    /// Record that `safe` was created in this session with `fingerprint`.
+    pub fn mark_created_safe(&self, safe: &SafePath, fingerprint: FileFingerprint) {
+        self.guard.record_created(safe, fingerprint);
+    }
+
+    /// Verify `safe` was read/created in this session and has not changed on disk.
+    pub fn verify_unchanged_for_write(&self, safe: &SafePath) -> Result<(), ToolError> {
+        self.guard
+            .verify_unchanged_for_write(safe)
+            .map_err(map_path_denied)
+    }
+
+    /// Resolve a user/model-supplied path safely via [`kodai_safety::resolve`].
+    pub fn resolve_safe(&self, raw: &str, access: Access) -> Result<SafePath, ToolError> {
+        resolve(&self.guard, raw, access).map_err(map_path_denied)
+    }
+
+    /// Resolve an existing path safely for read access (enforcing `ProtectedPaths`).
     pub fn resolve_existing_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        let candidate = self.join_confined(raw)?;
-        let canonical = dunce::canonicalize(&candidate).map_err(|e| ToolError::Execution {
-            message: format!("cannot access '{raw}': {e}"),
-        })?;
-        if !canonical.starts_with(&self.workspace) {
-            return Err(ToolError::PathEscape {
-                path: raw.to_string(),
-            });
-        }
-        Ok(canonical)
+        self.resolve_safe(raw, Access::Read)
+            .map(SafePath::into_path_buf)
     }
 
-    /// Resolve a target path for writing (parent must exist or be creatable inside workspace).
+    /// Resolve a target path safely for create/write access (enforcing `ProtectedPaths`).
     pub fn resolve_write_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        let candidate = self.join_confined(raw)?;
-        if candidate.exists() {
-            let canonical = dunce::canonicalize(&candidate).map_err(|e| ToolError::Execution {
-                message: format!("cannot access '{raw}': {e}"),
-            })?;
-            if !canonical.starts_with(&self.workspace) {
-                return Err(ToolError::PathEscape {
-                    path: raw.to_string(),
-                });
-            }
-            return Ok(canonical);
-        }
-        // Check nearest existing ancestor is inside workspace (blocks symlink escape).
-        let mut ancestor = candidate.parent();
-        while let Some(dir) = ancestor {
-            if dir.exists() {
-                let canonical_dir = dunce::canonicalize(dir).map_err(|e| ToolError::Execution {
-                    message: format!("cannot access parent of '{raw}': {e}"),
-                })?;
-                if !canonical_dir.starts_with(&self.workspace) {
-                    return Err(ToolError::PathEscape {
-                        path: raw.to_string(),
-                    });
-                }
-                break;
-            }
-            ancestor = dir.parent();
-        }
-        Ok(candidate)
+        self.resolve_safe(raw, Access::Create)
+            .map(SafePath::into_path_buf)
     }
+}
 
-    fn join_confined(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        if raw.trim().is_empty() {
-            return Err(ToolError::InvalidArgs {
-                message: "path cannot be empty".to_string(),
-            });
-        }
-        let p = Path::new(raw);
-        if p.is_absolute() {
-            return Err(ToolError::PathEscape {
-                path: raw.to_string(),
-            });
-        }
-        let mut rel = PathBuf::new();
-        for comp in p.components() {
-            match comp {
-                Component::Normal(c) => rel.push(c),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(ToolError::PathEscape {
-                        path: raw.to_string(),
-                    });
-                }
-            }
-        }
-        Ok(self.workspace.join(rel))
+fn map_path_denied(err: PathDenied) -> ToolError {
+    match err {
+        PathDenied::ReadBeforeWrite { path } => ToolError::ReadBeforeWrite { path },
+        PathDenied::OutsideWorkspace { input } => ToolError::PathEscape { path: input },
+        other => ToolError::Execution {
+            message: other.to_string(),
+        },
     }
 }
 
@@ -275,6 +235,7 @@ impl ToolRegistry {
         reg.register(Arc::new(index_tools::SearchSymbolsTool));
         reg.register(Arc::new(index_tools::FindReferencesTool));
         reg.register(Arc::new(index_tools::StructuralEditTool));
+        reg.register(Arc::new(index_tools::VerifyTool));
         reg
     }
 
@@ -362,6 +323,55 @@ impl ToolRegistry {
                                 "field '{k}' expected type '{expected_type}', got {val}"
                             ),
                         });
+                    }
+                }
+                if let Some(enum_vals) = schema.get("enum").and_then(|v| v.as_array()) {
+                    if !enum_vals.contains(val) {
+                        return Err(ToolError::InvalidArgs {
+                            message: format!(
+                                "field '{k}' value {val} is not one of allowed values {enum_vals:?}"
+                            ),
+                        });
+                    }
+                }
+                if let Some(n) = val.as_i64() {
+                    if let Some(min) = schema.get("minimum").and_then(|v| v.as_i64()) {
+                        if n < min {
+                            return Err(ToolError::InvalidArgs {
+                                message: format!("field '{k}' ({n}) must be >= {min}"),
+                            });
+                        }
+                    }
+                    if let Some(max) = schema.get("maximum").and_then(|v| v.as_i64()) {
+                        if n > max {
+                            return Err(ToolError::InvalidArgs {
+                                message: format!("field '{k}' ({n}) must be <= {max}"),
+                            });
+                        }
+                    }
+                }
+                if let (Some(arr), Some(item_type)) = (
+                    val.as_array(),
+                    schema
+                        .get("items")
+                        .and_then(|i| i.get("type"))
+                        .and_then(|t| t.as_str()),
+                ) {
+                    for elem in arr {
+                        let item_ok = match item_type {
+                            "string" => elem.is_string(),
+                            "integer" => elem.as_i64().is_some() || elem.as_u64().is_some(),
+                            "boolean" => elem.is_boolean(),
+                            "object" => elem.is_object(),
+                            _ => true,
+                        };
+                        if !item_ok {
+                            return Err(ToolError::InvalidArgs {
+                                message: format!(
+                                    "array field '{k}' element {elem} expected type '{item_type}'"
+                                ),
+                            });
+                        }
                     }
                 }
             }

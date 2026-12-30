@@ -175,7 +175,7 @@ def check_unsafe_policy() -> tuple[bool, str]:
 
 
 def check_unwrap_policy() -> tuple[bool, str]:
-    """Scan non-test Rust source files for .unwrap() calls."""
+    """Scan non-test Rust source files for .unwrap() calls (tracking #[cfg(test)] block braces)."""
     crates_dir = ROOT / "crates"
     if not crates_dir.is_dir():
         return False, "crates/ directory not created yet"
@@ -186,15 +186,33 @@ def check_unwrap_policy() -> tuple[bool, str]:
         if "/tests/" in rel or rel.endswith("_test.rs"):
             continue
         lines = rs_file.read_text(encoding="utf-8").splitlines()
-        in_test_mod = False
+        pending_cfg_test = False
+        test_brace_depth: int | None = None
         for idx, line in enumerate(lines, start=1):
             stripped = line.strip()
-            if stripped.startswith("#[cfg(test)]"):
-                in_test_mod = True
-            if in_test_mod:
+            if stripped.startswith("//"):
                 continue
-            if ".unwrap(" in stripped and not stripped.startswith("//"):
-                hits.append(f"{rel}:{idx}")
+            code = line.split("//", 1)[0]
+            if test_brace_depth is None:
+                if stripped.startswith("#[cfg(test)]"):
+                    pending_cfg_test = True
+                    if "{" in code:
+                        test_brace_depth = code.count("{") - code.count("}")
+                        pending_cfg_test = False
+                    continue
+                if pending_cfg_test:
+                    if "{" in code:
+                        test_brace_depth = code.count("{") - code.count("}")
+                        pending_cfg_test = False
+                        if test_brace_depth <= 0:
+                            test_brace_depth = None
+                    continue
+                if ".unwrap(" in code:
+                    hits.append(f"{rel}:{idx}")
+            else:
+                test_brace_depth += code.count("{") - code.count("}")
+                if test_brace_depth <= 0:
+                    test_brace_depth = None
 
     if hits:
         return False, f"Found .unwrap() in non-test code: {', '.join(hits[:5])}"
@@ -202,7 +220,7 @@ def check_unwrap_policy() -> tuple[bool, str]:
 
 
 def check_paths_abstraction() -> tuple[bool, str]:
-    """Verify directories:: / dirs:: is only used inside kodai-core/src/paths.rs."""
+    """Verify directories:: / dirs:: / dirs_next:: is only used inside kodai-core/src/paths.rs."""
     crates_dir = ROOT / "crates"
     if not crates_dir.is_dir():
         return False, "crates/ directory not created yet"
@@ -212,13 +230,39 @@ def check_paths_abstraction() -> tuple[bool, str]:
         rel = rs_file.relative_to(ROOT).as_posix()
         if rel == "crates/kodai-core/src/paths.rs":
             continue
-        content = rs_file.read_text(encoding="utf-8")
-        if "directories::" in content or "dirs::" in content:
-            violations.append(rel)
+        for line in rs_file.read_text(encoding="utf-8").splitlines():
+            code = line.split("//", 1)[0]
+            if "directories::" in code or "dirs::" in code or "dirs_next::" in code:
+                violations.append(rel)
+                break
 
     if violations:
         return False, f"Direct dir lookup outside Paths: {', '.join(violations[:5])}"
-    return True, "No direct directories::/dirs:: usage outside kodai-core/src/paths.rs"
+    return True, "No direct directories::/dirs::/dirs_next:: usage outside kodai-core/src/paths.rs"
+
+
+def check_no_telemetry() -> tuple[bool, str]:
+    """Verify MIT LICENSE exists and no obvious telemetry crate/endpoint is referenced."""
+    if not (ROOT / "LICENSE").exists():
+        return False, "LICENSE file missing"
+    banned = ["sentry::", "posthog", "segment.io", "google-analytics", "mixpanel", "amplitude"]
+    hits = []
+    cargo_toml = ROOT / "Cargo.toml"
+    if cargo_toml.exists():
+        text = cargo_toml.read_text(encoding="utf-8").lower()
+        for pat in banned:
+            if pat in text:
+                hits.append(f"Cargo.toml:{pat}")
+    crates_dir = ROOT / "crates"
+    if crates_dir.is_dir():
+        for rs_file in crates_dir.rglob("*.rs"):
+            lower = rs_file.read_text(encoding="utf-8").lower()
+            for pat in banned:
+                if pat in lower:
+                    hits.append(f"{rs_file.relative_to(ROOT).as_posix()}:{pat}")
+    if hits:
+        return False, f"Potential telemetry reference(s): {', '.join(hits[:5])}"
+    return True, "MIT LICENSE present; 0 banned telemetry references in Cargo.toml/crates"
 
 
 def check_repo_files() -> tuple[bool, str]:
@@ -297,7 +341,9 @@ def render_checker_md(
     note: str | None,
 ) -> str:
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    done_count = sum(1 for m in milestones if m["status"].startswith("DONE"))
+    done_full = sum(1 for m in milestones if m["status"].strip() == "DONE")
+    done_gaps = sum(1 for m in milestones if m["status"].startswith("DONE (with gaps)"))
+    done_count = done_full + done_gaps
     total_m = len(milestones) or 14
     orig_done = sum(1 for o in originals if o["status"].startswith("DONE"))
     total_o = len(originals) or 25
@@ -321,7 +367,7 @@ def render_checker_md(
         f"- **Last Checked:** {now}",
         f"- **Git Branch / Commit:** `{git_info['branch']}` @ `{git_info['commit']}` (uncommitted changes: {git_info['dirty_count']})",
         f"- **Current Milestone:** {current_milestone}",
-        f"- **Milestones Completed:** {done_count} / {total_m}",
+        f"- **Milestones Completed:** {done_count} / {total_m} ({done_full} full, {done_gaps} with gaps)",
         f"- **Kodai Originals Completed:** {orig_done} / {total_o}",
         "",
         "---",
@@ -420,7 +466,8 @@ def main() -> int:
     checks.append(("No `dirs::`/`directories::` outside `Paths`", "M00_workspace_and_ci.md", ok, detail))
 
     # Motto / static invariants
-    checks.append(("MIT License & No Telemetry", "00_START_HERE.md §1", (ROOT / "LICENSE").exists(), "MIT LICENSE present; no telemetry code"))
+    ok, detail = check_no_telemetry()
+    checks.append(("MIT License & No Telemetry", "00_START_HERE.md §1", ok, detail))
 
     if args.run_cargo:
         cargo_res = run_cargo_checks()

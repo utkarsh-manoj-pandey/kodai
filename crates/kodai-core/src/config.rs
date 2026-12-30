@@ -544,11 +544,38 @@ impl Config {
                 hint: "set budget.max_steps to at least 1 (default: 60).".to_string(),
             });
         }
+        if self.budget.max_minutes == 0 {
+            return Err(ConfigError::Validation {
+                reason: "budget.max_minutes cannot be 0".to_string(),
+                hint: "set budget.max_minutes to at least 1 (default: 30).".to_string(),
+            });
+        }
+        if self.budget.max_tokens == 0 {
+            return Err(ConfigError::Validation {
+                reason: "budget.max_tokens cannot be 0".to_string(),
+                hint: "set budget.max_tokens to at least 1 (default: 400000).".to_string(),
+            });
+        }
+        if self.budget.max_files_changed == 0 {
+            return Err(ConfigError::Validation {
+                reason: "budget.max_files_changed cannot be 0".to_string(),
+                hint: "set budget.max_files_changed to at least 1 (default: 25).".to_string(),
+            });
+        }
         if self.budget.max_cloud_usd < 0.0 || !self.budget.max_cloud_usd.is_finite() {
             return Err(ConfigError::Validation {
                 reason: "budget.max_cloud_usd must be a finite non-negative number".to_string(),
                 hint: "set budget.max_cloud_usd = 0.50 (or 0.0 to disallow cloud spend)."
                     .to_string(),
+            });
+        }
+        if self.routing.max_cloud_spend_per_task < 0.0
+            || !self.routing.max_cloud_spend_per_task.is_finite()
+        {
+            return Err(ConfigError::Validation {
+                reason: "routing.max_cloud_spend_per_task must be a finite non-negative number"
+                    .to_string(),
+                hint: "set routing.max_cloud_spend_per_task = 0.25.".to_string(),
             });
         }
         if self.sandbox.command_timeout_s == 0 {
@@ -559,10 +586,48 @@ impl Config {
                         .to_string(),
             });
         }
+        if self.sandbox.command_memory_mb == 0 || self.sandbox.output_cap_kb == 0 {
+            return Err(ConfigError::Validation {
+                reason: "sandbox.command_memory_mb and sandbox.output_cap_kb must be > 0"
+                    .to_string(),
+                hint: "use defaults command_memory_mb = 2048 and output_cap_kb = 256.".to_string(),
+            });
+        }
         if !matches!(self.engine.mode.as_str(), "managed" | "external") {
             return Err(ConfigError::Validation {
                 reason: format!("unsupported engine.mode '{}'", self.engine.mode),
                 hint: "set engine.mode to \"managed\" or \"external\".".to_string(),
+            });
+        }
+        if !matches!(
+            self.engine.kv_cache_type.to_ascii_lowercase().as_str(),
+            "auto" | "f16" | "q8_0" | "q4_0"
+        ) {
+            return Err(ConfigError::Validation {
+                reason: format!(
+                    "unsupported engine.kv_cache_type '{}'",
+                    self.engine.kv_cache_type
+                ),
+                hint: "set engine.kv_cache_type to one of: auto, f16, q8_0, q4_0.".to_string(),
+            });
+        }
+        if !matches!(
+            self.shadow_workspace.strategy.as_str(),
+            "auto" | "worktree" | "reflink" | "hardlink" | "copy"
+        ) {
+            return Err(ConfigError::Validation {
+                reason: format!(
+                    "unsupported shadow_workspace.strategy '{}'",
+                    self.shadow_workspace.strategy
+                ),
+                hint: "set strategy to one of: auto, worktree, reflink, hardlink, copy."
+                    .to_string(),
+            });
+        }
+        if !matches!(self.ui.theme.as_str(), "auto" | "dark" | "light") {
+            return Err(ConfigError::Validation {
+                reason: format!("unsupported ui.theme '{}'", self.ui.theme),
+                hint: "set ui.theme to one of: auto, dark, light.".to_string(),
             });
         }
         Ok(())
@@ -632,6 +697,13 @@ pub fn merge_with_safety_floor(global: &Config, project: &Config) -> Config {
         .sandbox
         .output_cap_kb
         .min(project.sandbox.output_cap_kb);
+    // Routing spend cap and shadow workspace isolation cannot be loosened by project config.
+    merged.routing.max_cloud_spend_per_task = global
+        .routing
+        .max_cloud_spend_per_task
+        .min(project.routing.max_cloud_spend_per_task);
+    merged.shadow_workspace.enabled =
+        global.shadow_workspace.enabled || project.shadow_workspace.enabled;
 
     merged
 }
