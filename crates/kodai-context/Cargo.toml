@@ -11,9 +11,7 @@ kodai-index = { path = "../kodai-index" }
 kodai-providers = { path = "../kodai-providers" }
 futures-util.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-tokio-util.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

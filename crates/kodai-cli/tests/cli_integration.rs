@@ -41,7 +41,17 @@ fn doctor_json_contains_expected_probes() {
     let probes = parsed["probes"].as_array().expect("probes array");
     let names: Vec<&str> = probes.iter().filter_map(|p| p["name"].as_str()).collect();
     for expected in [
-        "os_arch", "shell", "git", "ram", "cpu", "engine", "gpu", "config", "dirs",
+        "os_arch",
+        "shell",
+        "git",
+        "ram",
+        "cpu",
+        "engine",
+        "gpu",
+        "index",
+        "ram_governor",
+        "config",
+        "dirs",
     ] {
         assert!(names.contains(&expected), "missing probe: {expected}");
     }

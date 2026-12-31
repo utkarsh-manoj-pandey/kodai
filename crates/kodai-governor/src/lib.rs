@@ -52,6 +52,7 @@ mod tests {
             sys_total: total_mb * 1024 * 1024,
             sys_available: avail_mb * 1024 * 1024,
             rss_supported: true,
+            engine_rss_ok: false,
         }
     }
 
@@ -100,12 +101,35 @@ mod tests {
         // 3rd calm sample steps down Red -> Orange
         gov.tick();
         assert_eq!(gov.state(), Pressure::Orange);
-        // Next 6 calm samples step Orange -> Yellow -> Green
-        for _ in 0..6 {
+        // Next 5 calm samples stay Orange -> Yellow; 6th steps down to Green and emits Wake once.
+        for _ in 0..5 {
             gov.tick();
         }
+        let woke = gov.tick();
         assert_eq!(gov.state(), Pressure::Green);
+        assert_eq!(woke, vec![GovAction::Wake]);
         assert!(gov.tick().is_empty());
+    }
+
+    #[test]
+    fn suppresses_noop_relaunch_and_handles_nan_zero_budget() {
+        let mut gov = Governor::new(
+            FakeSource::new(vec![snap(880, 8000, 4000)]),
+            Budget::from_mb(1000, false),
+            2048,
+        );
+        gov.set_current_kv(KvType::Q4_0);
+        let actions = gov.tick();
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GovAction::QuantizeKv(_))));
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GovAction::ReduceCtxNextLoad(_))));
+
+        assert_eq!(classify_pressure(f64::NAN, 0, 0), Pressure::Green);
+        assert_eq!(classify_pressure(f64::INFINITY, 0, 0), Pressure::Red);
+        assert_eq!(compute_ratio(snap(100, 0, 0), 0), 0.0);
     }
 
     #[test]

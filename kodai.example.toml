@@ -28,9 +28,11 @@ model = "qwen-coder-7b-q4"
 [providers.cloud-strong]
 type = "openai-compatible"
 base_url = "https://api.example.com/v1"
-api_key_ref = "keychain:kodai/cloud-strong"
+# OS keychain (`keychain:...`) support is scheduled for M09; use `env:<VAR>` or `KODAI_API_KEY` today.
+api_key_ref = "env:OPENAI_API_KEY"
 model = "your-model-name"
-preview_before_send = true
+# Pre-send interactive preview is scheduled for M09.
+preview_before_send = false
 
 [routing]
 default = "local"

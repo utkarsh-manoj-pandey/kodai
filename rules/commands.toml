@@ -1,12 +1,39 @@
 # Command knowledge base for Kodai (`kodai-safety::cmdparse`).
-# Effects: read, write, delete, network, exec, priv, package_install
+# Effects: read, write, delete, network, exec, priv
 
 [deny]
 # Commands that are always denied by default.
-privilege_escalation = ["sudo", "su", "doas", "runas", "pkexec"]
-disk_and_format = ["mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "fdisk", "parted", "dd", "format", "diskpart", "bcdedit"]
-system_control = ["shutdown", "reboot", "poweroff", "halt", "init"]
-persistence = ["crontab", "at", "launchctl", "schtasks"]
+privilege_escalation = ["sudo", "su", "doas", "runas", "pkexec", "gsudo"]
+disk_and_format = [
+  "mkfs",
+  "mkfs.ext4",
+  "mkfs.xfs",
+  "mkfs.vfat",
+  "mkfs.btrfs",
+  "mkfs.apfs",
+  "fdisk",
+  "sfdisk",
+  "sgdisk",
+  "parted",
+  "wipefs",
+  "shred",
+  "dd",
+  "format",
+  "diskpart",
+  "diskutil",
+  "bcdedit",
+]
+system_control = ["shutdown", "reboot", "poweroff", "halt", "init", "telinit"]
+persistence = [
+  "crontab",
+  "at",
+  "launchctl",
+  "schtasks",
+  "sc",
+  "reg",
+  "update-rc.d",
+  "chkconfig",
+]
 
 [[commands]]
 name = "ls"
@@ -29,22 +56,69 @@ name = "tail"
 effects = ["read"]
 
 [[commands]]
+name = "less"
+effects = ["read"]
+
+[[commands]]
+name = "more"
+effects = ["read"]
+
+[[commands]]
 name = "grep"
 effects = ["read"]
 
 [[commands]]
 name = "rg"
 effects = ["read"]
+dangerous_flags = ["--pre", "--pre-glob"]
+
+[[commands]]
+name = "sed"
+effects = ["read"]
+dangerous_flags = ["-i", "--in-place", "-f", "--file", "-e", "--expression"]
+
+[[commands]]
+name = "awk"
+effects = ["read"]
+dangerous_flags = ["-i", "--source", "-f", "--file"]
+
+[[commands]]
+name = "strings"
+effects = ["read"]
+
+[[commands]]
+name = "base64"
+effects = ["read"]
+
+[[commands]]
+name = "xxd"
+effects = ["read"]
+
+[[commands]]
+name = "od"
+effects = ["read"]
 
 [[commands]]
 name = "find"
 effects = ["read"]
-dangerous_flags = ["-exec", "-execdir", "-ok", "-delete"]
+dangerous_flags = ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]
 
 [[commands]]
 name = "git"
 effects = ["read", "write"]
-dangerous_flags = ["push", "--force", "-f", "reset", "clean"]
+dangerous_flags = [
+  "push",
+  "--force",
+  "-f",
+  "reset",
+  "clean",
+  "rebase",
+  "filter-branch",
+  "config",
+  "submodule",
+  "credential",
+  "send-email",
+]
 
 [[commands]]
 name = "cargo"
@@ -53,10 +127,35 @@ package_subcommands = ["add", "install"]
 dangerous_flags = ["publish"]
 
 [[commands]]
+name = "rustup"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["install", "update", "component", "target"]
+
+[[commands]]
+name = "go"
+effects = ["read", "write", "exec"]
+package_subcommands = ["install", "get"]
+
+[[commands]]
 name = "npm"
 effects = ["read", "write", "exec"]
 package_subcommands = ["install", "i", "ci", "add", "update"]
 dangerous_flags = ["publish", "--unsafe-perm"]
+
+[[commands]]
+name = "yarn"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["add", "install", "upgrade"]
+
+[[commands]]
+name = "pnpm"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["add", "install", "i", "update"]
+
+[[commands]]
+name = "bun"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["add", "install", "i", "update"]
 
 [[commands]]
 name = "pip"
@@ -69,17 +168,89 @@ effects = ["read", "write", "exec", "network"]
 package_subcommands = ["install"]
 
 [[commands]]
+name = "uv"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["add", "pip", "tool"]
+
+[[commands]]
+name = "poetry"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["add", "install", "update"]
+
+[[commands]]
+name = "gem"
+effects = ["read", "write", "exec", "network"]
+package_subcommands = ["install", "update"]
+
+[[commands]]
+name = "apt"
+effects = ["write", "exec", "network", "priv"]
+package_subcommands = ["install", "upgrade", "dist-upgrade", "full-upgrade", "remove", "purge"]
+
+[[commands]]
+name = "apt-get"
+effects = ["write", "exec", "network", "priv"]
+package_subcommands = ["install", "upgrade", "dist-upgrade", "remove", "purge"]
+
+[[commands]]
+name = "yum"
+effects = ["write", "exec", "network", "priv"]
+package_subcommands = ["install", "update", "remove"]
+
+[[commands]]
+name = "dnf"
+effects = ["write", "exec", "network", "priv"]
+package_subcommands = ["install", "upgrade", "remove"]
+
+[[commands]]
+name = "pacman"
+effects = ["write", "exec", "network", "priv"]
+dangerous_flags = ["-S", "-Sy", "-Syu", "-U", "-R", "-Rns"]
+
+[[commands]]
+name = "brew"
+effects = ["write", "exec", "network"]
+package_subcommands = ["install", "upgrade", "reinstall", "uninstall", "tap"]
+
+[[commands]]
+name = "winget"
+effects = ["write", "exec", "network"]
+package_subcommands = ["install", "upgrade", "uninstall"]
+
+[[commands]]
+name = "choco"
+effects = ["write", "exec", "network", "priv"]
+package_subcommands = ["install", "upgrade", "uninstall"]
+
+[[commands]]
+name = "scoop"
+effects = ["write", "exec", "network"]
+package_subcommands = ["install", "update", "uninstall"]
+
+[[commands]]
 name = "rm"
 effects = ["delete"]
-dangerous_flags = ["-rf", "-fr", "-r", "--recursive", "--no-preserve-root"]
+dangerous_flags = ["-rf", "-fr", "-r", "-R", "--recursive", "--no-preserve-root"]
 
 [[commands]]
 name = "rmdir"
 effects = ["delete"]
+dangerous_flags = ["/s", "-s", "/q"]
+
+[[commands]]
+name = "rd"
+effects = ["delete"]
+dangerous_flags = ["/s", "/q"]
 
 [[commands]]
 name = "del"
 effects = ["delete"]
+dangerous_flags = ["/s", "/f", "/q"]
+
+[[commands]]
+name = "erase"
+effects = ["delete"]
+dangerous_flags = ["/s", "/f", "/q"]
 
 [[commands]]
 name = "mv"
@@ -90,24 +261,73 @@ name = "cp"
 effects = ["write"]
 
 [[commands]]
+name = "tar"
+effects = ["read", "write"]
+dangerous_flags = ["-x", "--extract", "--to-command", "--checkpoint-action"]
+
+[[commands]]
+name = "unzip"
+effects = ["read", "write"]
+dangerous_flags = ["-o", "-d"]
+
+[[commands]]
 name = "chmod"
 effects = ["write", "priv"]
-dangerous_flags = ["-R", "777", "+s"]
+dangerous_flags = ["-R", "--recursive", "777", "0777", "a+rwx", "ugo+rwx", "a=rwx", "+s", "u+s", "g+s"]
 
 [[commands]]
 name = "chown"
 effects = ["write", "priv"]
-dangerous_flags = ["-R"]
+dangerous_flags = ["-R", "--recursive"]
+
+[[commands]]
+name = "systemctl"
+effects = ["exec", "priv"]
+dangerous_flags = ["enable", "disable", "mask", "unmask", "start", "stop", "restart", "reload", "daemon-reload", "poweroff", "reboot", "halt"]
+
+[[commands]]
+name = "docker"
+effects = ["exec", "write", "network"]
+dangerous_flags = ["run", "exec", "build", "rm", "rmi", "system", "volume", "--privileged"]
+
+[[commands]]
+name = "podman"
+effects = ["exec", "write", "network"]
+dangerous_flags = ["run", "exec", "build", "rm", "rmi", "system", "volume", "--privileged"]
+
+[[commands]]
+name = "kubectl"
+effects = ["exec", "write", "network"]
+dangerous_flags = ["apply", "delete", "exec", "patch", "replace", "edit", "port-forward"]
 
 [[commands]]
 name = "curl"
 effects = ["network", "read"]
-dangerous_flags = ["-d", "--data", "--upload-file", "-T", "-F"]
+dangerous_flags = [
+  "-d",
+  "--data",
+  "--data-raw",
+  "--data-binary",
+  "--upload-file",
+  "-T",
+  "-F",
+  "--form",
+  "-o",
+  "--output",
+  "-O",
+  "--remote-name",
+  "-K",
+  "--config",
+  "-b",
+  "--cookie",
+  "-c",
+  "--cookie-jar",
+]
 
 [[commands]]
 name = "wget"
 effects = ["network", "write"]
-dangerous_flags = ["--post-data", "--post-file"]
+dangerous_flags = ["--post-data", "--post-file", "-O", "--output-document", "--header"]
 
 [[commands]]
 name = "iwr"
@@ -116,6 +336,50 @@ effects = ["network", "read"]
 [[commands]]
 name = "Invoke-WebRequest"
 effects = ["network", "read"]
+
+[[commands]]
+name = "irm"
+effects = ["network", "read"]
+
+[[commands]]
+name = "Invoke-RestMethod"
+effects = ["network", "read"]
+
+[[commands]]
+name = "ssh"
+effects = ["network", "exec"]
+
+[[commands]]
+name = "scp"
+effects = ["network", "read", "write"]
+
+[[commands]]
+name = "rsync"
+effects = ["network", "read", "write", "delete"]
+dangerous_flags = ["--delete", "-e", "--rsh"]
+
+[[commands]]
+name = "nc"
+effects = ["network", "exec"]
+dangerous_flags = ["-e", "-c"]
+
+[[commands]]
+name = "netcat"
+effects = ["network", "exec"]
+dangerous_flags = ["-e", "-c"]
+
+[[commands]]
+name = "ncat"
+effects = ["network", "exec"]
+dangerous_flags = ["-e", "--exec", "-c", "--sh-exec"]
+
+[[commands]]
+name = "socat"
+effects = ["network", "exec"]
+
+[[commands]]
+name = "telnet"
+effects = ["network", "exec"]
 
 [[commands]]
 name = "python"
@@ -133,42 +397,61 @@ effects = ["exec", "read", "write"]
 dangerous_flags = ["-e", "--eval"]
 
 [[commands]]
+name = "perl"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-e", "-E"]
+
+[[commands]]
+name = "ruby"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-e"]
+
+[[commands]]
+name = "php"
+effects = ["exec", "read", "write"]
+dangerous_flags = ["-r"]
+
+[[commands]]
 name = "bash"
 effects = ["exec"]
-dangerous_flags = ["-c"]
+dangerous_flags = ["-c", "-lc"]
 
 [[commands]]
 name = "sh"
 effects = ["exec"]
-dangerous_flags = ["-c"]
+dangerous_flags = ["-c", "-lc"]
 
 [[commands]]
 name = "zsh"
 effects = ["exec"]
-dangerous_flags = ["-c"]
+dangerous_flags = ["-c", "-lc"]
+
+[[commands]]
+name = "eval"
+effects = ["exec"]
+
+[[commands]]
+name = "xargs"
+effects = ["exec"]
+
+[[commands]]
+name = "source"
+effects = ["exec"]
 
 [[commands]]
 name = "powershell"
 effects = ["exec"]
-dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc"]
+dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc", "-e"]
 
 [[commands]]
 name = "pwsh"
 effects = ["exec"]
-dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc"]
+dangerous_flags = ["-Command", "-c", "-EncodedCommand", "-enc", "-e"]
 
 [[commands]]
 name = "cmd"
 effects = ["exec"]
 dangerous_flags = ["/c", "/k"]
-
-[[commands]]
-name = "irm"
-effects = ["network", "read"]
-
-[[commands]]
-name = "Invoke-RestMethod"
-effects = ["network", "read"]
 
 [[commands]]
 name = "Remove-Item"
@@ -179,11 +462,6 @@ dangerous_flags = ["-Recurse", "-r", "-Force"]
 name = "ri"
 effects = ["delete"]
 dangerous_flags = ["-Recurse", "-r", "-Force"]
-
-[[commands]]
-name = "rg"
-effects = ["read"]
-dangerous_flags = ["--pre", "--pre-glob"]
 
 [[commands]]
 name = "echo"

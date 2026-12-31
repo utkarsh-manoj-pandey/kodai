@@ -8,9 +8,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::manifest::{
+    atomic_write_file, read_file_to_string_capped, validate_loopback_url, MAX_CONFIG_FILE_BYTES,
+};
 use crate::provider::{KvSnapshot, SnapshotKey};
 
 /// Default KV snapshot disk cache limit (512 MiB).
@@ -25,11 +29,16 @@ pub struct KvCacheEntry {
     pub size_bytes: u64,
     /// Last access timestamp (Unix seconds) for LRU eviction.
     pub last_access_secs: u64,
+    /// Monotonic sequence tie-breaker for accurate LRU ordering within the same second.
+    #[serde(default)]
+    pub last_access_seq: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct KvIndexFile {
     entries: BTreeMap<String, KvCacheEntry>,
+    #[serde(default)]
+    next_seq: u64,
 }
 
 /// Manages `<cache>/kv/` snapshot files with hard disk cap + LRU eviction.
@@ -57,21 +66,16 @@ impl KvCacheStore {
         &self.dir
     }
 
-    /// Compute the canonical SHA-256 hex filename stem for `key`.
+    /// Compute the canonical length-prefixed SHA-256 hex filename stem for `key`.
     #[must_use]
     pub fn key_hash(key: &SnapshotKey) -> String {
         let mut h = Sha256::new();
-        h.update(key.model_sha256.as_bytes());
-        h.update([0]);
-        h.update(key.quant.as_bytes());
-        h.update([0]);
+        hash_lp_bytes(&mut h, key.model_sha256.as_bytes());
+        hash_lp_bytes(&mut h, key.quant.as_bytes());
         h.update(key.ctx_size.to_le_bytes());
-        h.update([0]);
-        h.update(key.kv_type.as_bytes());
-        h.update([0]);
-        h.update(key.engine_version.as_bytes());
-        h.update([0]);
-        h.update(key.prefix_hash.as_bytes());
+        hash_lp_bytes(&mut h, key.kv_type.as_bytes());
+        hash_lp_bytes(&mut h, key.engine_version.as_bytes());
+        hash_lp_bytes(&mut h, key.prefix_hash.as_bytes());
         let digest = h.finalize();
         let mut hex = String::with_capacity(64);
         for b in digest {
@@ -88,21 +92,33 @@ impl KvCacheStore {
 
     /// Record that `key` was written with `size_bytes`, prune orphaned `.bin` files,
     /// then evict LRU entries exceeding cap.
+    ///
+    /// Fails closed if `kv_index.json` is corrupt (preserving live `.bin` files) or
+    /// if `size_bytes > max_disk_bytes`.
     pub fn record_saved(&self, key: &SnapshotKey, size_bytes: u64) -> Result<Vec<String>, String> {
+        if size_bytes > self.max_disk_bytes {
+            return Err(format!(
+                "KV snapshot size ({size_bytes} bytes) exceeds configured disk cap ({} bytes)",
+                self.max_disk_bytes
+            ));
+        }
         let _guard = self
             .lock
             .lock()
             .map_err(|_| "kv cache lock poisoned".to_string())?;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let mut index = self.load_index();
+        let mut index = self.load_index()?;
         let hash = Self::key_hash(key);
         let now = now_secs();
+        index.next_seq = index.next_seq.saturating_add(1);
+        let seq = index.next_seq;
         index.entries.insert(
             hash.clone(),
             KvCacheEntry {
                 key_hash: hash,
                 size_bytes,
                 last_access_secs: now,
+                last_access_seq: seq,
             },
         );
         self.prune_orphans(&index);
@@ -117,7 +133,7 @@ impl KvCacheStore {
         self.dir.join(Self::filename_for(key)).exists()
     }
 
-    /// Record that `key` exists on disk and update its LRU timestamp.
+    /// Record that `key` exists on disk, update its LRU timestamp, and enforce disk cap.
     #[must_use]
     pub fn touch_if_present(&self, key: &SnapshotKey) -> bool {
         let Ok(_guard) = self.lock.lock() else {
@@ -128,19 +144,42 @@ impl KvCacheStore {
         if !full.exists() {
             return false;
         }
-        let mut index = self.load_index();
+        let Ok(mut index) = self.load_index() else {
+            return false;
+        };
         let hash = Self::key_hash(key);
-        let size = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        let Ok(size) = std::fs::metadata(&full).map(|m| m.len()) else {
+            return false;
+        };
+        if size > self.max_disk_bytes {
+            return false;
+        }
+        index.next_seq = index.next_seq.saturating_add(1);
+        let seq = index.next_seq;
         index.entries.insert(
             hash.clone(),
             KvCacheEntry {
                 key_hash: hash,
                 size_bytes: size,
                 last_access_secs: now_secs(),
+                last_access_seq: seq,
             },
         );
+        let _ = self.evict_lru(&mut index);
         let _ = self.save_index(&index);
         true
+    }
+
+    /// Enforce `max_disk_bytes` via LRU eviction and prune untracked `.bin` orphans.
+    /// Fails closed (preserving files on disk) if `kv_index.json` cannot be parsed.
+    pub fn enforce_budget(&self) -> Result<Vec<String>, String> {
+        let mut index = self.load_index()?;
+        let evicted = self.evict_lru(&mut index);
+        if !evicted.is_empty() {
+            self.save_index(&index)?;
+        }
+        self.prune_orphans(&index);
+        Ok(evicted)
     }
 
     fn prune_orphans(&self, index: &KvIndexFile) {
@@ -166,15 +205,26 @@ impl KvCacheStore {
         if total <= self.max_disk_bytes {
             return Vec::new();
         }
-        let mut ordered: Vec<(u64, String, u64)> = index
+        let mut ordered: Vec<(u64, u64, String, u64)> = index
             .entries
             .values()
-            .map(|e| (e.last_access_secs, e.key_hash.clone(), e.size_bytes))
+            .map(|e| {
+                (
+                    e.last_access_secs,
+                    e.last_access_seq,
+                    e.key_hash.clone(),
+                    e.size_bytes,
+                )
+            })
             .collect();
-        ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ordered.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
         let mut evicted = Vec::new();
-        for (_, hash, sz) in ordered {
+        for (_, _, hash, sz) in ordered {
             if total <= self.max_disk_bytes {
                 break;
             }
@@ -187,10 +237,10 @@ impl KvCacheStore {
         evicted
     }
 
-    /// Return current tracked entry count.
+    /// Return current tracked entry count (0 if missing or unreadable).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.load_index().entries.len()
+        self.load_index().map(|i| i.entries.len()).unwrap_or(0)
     }
 
     /// Return true when no snapshot entries are tracked.
@@ -203,21 +253,31 @@ impl KvCacheStore {
         self.dir.join("kv_index.json")
     }
 
-    fn load_index(&self) -> KvIndexFile {
-        std::fs::read_to_string(self.index_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+    fn load_index(&self) -> Result<KvIndexFile, String> {
+        let path = self.index_path();
+        if !path.exists() {
+            return Ok(KvIndexFile::default());
+        }
+        let raw = read_file_to_string_capped(&path, MAX_CONFIG_FILE_BYTES, "read kv_index.json")
+            .map_err(|e| format!("failed to read kv index '{}': {e}", path.display()))?;
+        serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "corrupt kv index '{}' (refusing to prune snapshots): {e}",
+                path.display()
+            )
+        })
     }
 
     fn save_index(&self, index: &KvIndexFile) -> Result<(), String> {
         let json = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-        let tmp = self
-            .dir
-            .join(format!(".kv_index.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, self.index_path()).map_err(|e| e.to_string())
+        atomic_write_file(&self.index_path(), json.as_bytes(), "write kv_index.json")
+            .map_err(|e| e.to_string())
     }
+}
+
+fn hash_lp_bytes(h: &mut Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
 }
 
 /// Real [`KvSnapshot`] client targeting `llama-server`'s `/slots/{id}?action=save|restore`.
@@ -240,8 +300,11 @@ impl LlamaSlotKvSnapshot {
         slot_id: u32,
         store: KvCacheStore,
     ) -> Result<Self, String> {
+        validate_loopback_url(&base_url)?;
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| e.to_string())?;
@@ -278,8 +341,20 @@ impl KvSnapshot for LlamaSlotKvSnapshot {
             return Err(format!("slot save returned HTTP {}", resp.status()));
         }
         let file_path = self.store.dir().join(&filename);
-        let size = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
-        let _ = self.store.record_saved(key, size)?;
+        let size = std::fs::metadata(&file_path)
+            .map_err(|e| {
+                format!(
+                    "slot save reported HTTP 200 but snapshot file '{}' is missing: {e}",
+                    file_path.display()
+                )
+            })?
+            .len();
+        if let Err(err) = self.store.record_saved(key, size) {
+            if size > self.store.max_disk_bytes {
+                let _ = std::fs::remove_file(&file_path);
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -483,5 +558,27 @@ mod tests {
         assert_eq!(unloader.begin_wake(), Some("waking model…"));
         unloader.mark_active();
         assert_eq!(unloader.begin_wake(), None);
+    }
+
+    #[test]
+    fn kv_store_fails_closed_on_corrupt_index_and_rejects_oversize_or_non_loopback() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = KvCacheStore::new(tmp.path().to_path_buf(), 100);
+        let live_bin = tmp.path().join("keep.bin");
+        std::fs::write(&live_bin, b"live-data").expect("write bin");
+        std::fs::write(tmp.path().join("kv_index.json"), b"{not valid json").expect("write bad");
+
+        let k = sample_key("p1");
+        assert!(store.record_saved(&k, 10).is_err());
+        assert!(live_bin.exists());
+
+        assert!(store.record_saved(&k, 101).is_err());
+        assert!(LlamaSlotKvSnapshot::new(
+            "http://example.com:8080".into(),
+            "secret".into(),
+            0,
+            store,
+        )
+        .is_err());
     }
 }

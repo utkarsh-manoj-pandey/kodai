@@ -25,6 +25,8 @@ pub struct ExecutionSummary {
     pub pause_indexing: bool,
     /// True if engine should hibernate (save snapshot + unload).
     pub hibernate: bool,
+    /// True if hibernated engine should wake/restore now that pressure returned to Green.
+    pub wake: bool,
     /// True if execution should escalate to cloud fallback (only when allowed).
     pub cloud_fallback: bool,
     /// True if run should checkpoint and pause with resume guidance.
@@ -54,6 +56,8 @@ pub trait GovernorExecutor {
     fn schedule_relaunch(&mut self, plan: RelaunchPlan);
     /// Save snapshot and hibernate the local engine.
     fn hibernate(&mut self);
+    /// Wake/restore the local engine after returning from hibernation to Green pressure.
+    fn wake(&mut self) {}
     /// Switch to cloud fallback (caller enforces `local_only` / opt-in).
     fn cloud_fallback(&mut self);
     /// Save checkpoint and pause run with resume instructions.
@@ -71,22 +75,24 @@ pub fn plan_actions(actions: &[GovAction]) -> ExecutionSummary {
         match action {
             GovAction::ShrinkRetrieval => {
                 summary.shrink_context = true;
-                summary.notes.push("shrinking retrieval budget".to_string());
+                summary
+                    .notes
+                    .push(String::from("shrinking retrieval budget"));
             }
             GovAction::DropToolCache => {
                 summary.shrink_context = true;
                 summary
                     .notes
-                    .push("dropping cached tool outputs".to_string());
+                    .push(String::from("dropping cached tool outputs"));
             }
             GovAction::CompactEarly => {
                 summary.shrink_context = true;
                 summary
                     .notes
-                    .push("triggering early compaction".to_string());
+                    .push(String::from("triggering early compaction"));
             }
             GovAction::LowerBatch => {
-                summary.notes.push("lowering batch size".to_string());
+                summary.notes.push(String::from("lowering batch size"));
             }
             GovAction::QuantizeKv(kv) => {
                 relaunch_kv = Some(*kv);
@@ -104,24 +110,31 @@ pub fn plan_actions(actions: &[GovAction]) -> ExecutionSummary {
                 summary.pause_indexing = true;
                 summary
                     .notes
-                    .push("pausing background indexing".to_string());
+                    .push(String::from("pausing background indexing"));
             }
             GovAction::Hibernate => {
                 summary.hibernate = true;
+                summary.notes.push(String::from(
+                    "hibernating local engine (saving snapshot + unloading)",
+                ));
+            }
+            GovAction::Wake => {
+                summary.wake = true;
                 summary
                     .notes
-                    .push("hibernating local engine (saving snapshot + unloading)".to_string());
+                    .push(String::from("waking local engine after RAM recovery"));
             }
             GovAction::CloudFallback => {
                 summary.cloud_fallback = true;
-                summary.notes.push("requesting cloud fallback".to_string());
+                summary
+                    .notes
+                    .push(String::from("requesting cloud fallback"));
             }
             GovAction::CheckpointAndPause => {
                 summary.checkpoint_and_pause = true;
-                summary.notes.push(
-                    "checkpointing and pausing; free RAM then resume with `kodai session resume`"
-                        .to_string(),
-                );
+                summary.notes.push(String::from(
+                    "checkpointing and pausing; free RAM then resume with `kodai session resume`",
+                ));
             }
         }
     }
@@ -148,6 +161,7 @@ pub fn dispatch_actions(actions: &[GovAction], exec: &mut dyn GovernorExecutor) 
             GovAction::LowerBatch => exec.lower_batch(),
             GovAction::PauseIndexing => exec.pause_indexing(),
             GovAction::Hibernate => exec.hibernate(),
+            GovAction::Wake => exec.wake(),
             GovAction::CloudFallback => exec.cloud_fallback(),
             GovAction::CheckpointAndPause => exec.checkpoint_and_pause(),
             GovAction::QuantizeKv(_) | GovAction::ReduceCtxNextLoad(_) => {}

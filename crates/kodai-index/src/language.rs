@@ -1,12 +1,17 @@
 //! Supported languages, lazy grammar loading, and bundled `.scm` queries.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Language, Parser, Query, Tree};
+use tree_sitter::{Language, ParseOptions, Parser, Query, Tree};
 
 use crate::error::IndexError;
+
+/// Timeout for a single tree-sitter parse to prevent pathological inputs from stalling.
+const PARSE_TIMEOUT: Duration = Duration::from_micros(500_000);
 
 /// Known source languages for indexing and structural editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,11 +147,28 @@ impl LanguageId {
             lang: self.as_str().to_string(),
             message: format!("failed to load grammar: {err}"),
         })?;
+        let deadline = Instant::now() + PARSE_TIMEOUT;
+        let mut on_progress = |_: &tree_sitter::ParseState| {
+            if Instant::now() >= deadline {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let src_bytes = source.as_bytes();
+        let mut read_cb = |byte: usize, _| {
+            if byte < src_bytes.len() {
+                &src_bytes[byte..]
+            } else {
+                &[]
+            }
+        };
+        let opts = ParseOptions::new().progress_callback(&mut on_progress);
         let tree = parser
-            .parse(source, None)
+            .parse_with_options(&mut read_cb, None, Some(opts))
             .ok_or_else(|| IndexError::Parse {
                 lang: self.as_str().to_string(),
-                message: "parser returned no syntax tree".to_string(),
+                message: "parser returned no syntax tree (or timed out)".to_string(),
             })?;
         Ok(Some(tree))
     }
@@ -271,7 +293,18 @@ fn cached_query(lang: LanguageId, is_symbols: bool) -> Option<&'static Query> {
         } else {
             l.imports_query()
         };
-        Query::new(grammar, src).ok()
+        match Query::new(grammar, src) {
+            Ok(q) => Some(q),
+            Err(err) => {
+                tracing::warn!(
+                    lang = l.as_str(),
+                    is_symbols,
+                    error = %err,
+                    "failed to compile tree-sitter query"
+                );
+                None
+            }
+        }
     };
     match (lang, is_symbols) {
         (LanguageId::Rust, true) => {

@@ -63,17 +63,19 @@ impl ContextBudget {
     }
 
     /// Default proportional section cap for `kind` given the usable prompt budget.
+    ///
+    /// Percentages sum to 100% of `usable_tokens()` so combined defaults never exceed the budget.
     #[must_use]
     pub fn default_cap_for(&self, kind: SectionKind) -> usize {
         let usable = self.usable_tokens();
         match kind {
-            SectionKind::SystemPrompt => (usable * 15 / 100).max(256),
-            SectionKind::ProjectInstructions => (usable * 8 / 100).max(128),
-            SectionKind::Lessons => (usable * 5 / 100).clamp(64, 300),
-            SectionKind::RepoMap => (usable * 15 / 100).max(128),
-            SectionKind::Snippets => (usable * 32 / 100).max(256),
-            SectionKind::History => (usable * 12 / 100).max(128),
-            SectionKind::ToolOutputs => (usable * 13 / 100).max(128),
+            SectionKind::SystemPrompt => usable * 15 / 100,
+            SectionKind::ProjectInstructions => usable * 8 / 100,
+            SectionKind::Lessons => (usable * 5 / 100).min(300),
+            SectionKind::RepoMap => usable * 15 / 100,
+            SectionKind::Snippets => usable * 32 / 100,
+            SectionKind::History => usable * 12 / 100,
+            SectionKind::ToolOutputs => usable * 13 / 100,
         }
     }
 
@@ -140,13 +142,19 @@ impl ContextBudget {
             }
         }
 
-        // Last resort: trim the last evictable entry to fit strictly.
+        // Last resort: trim evictable entries from the end until the global limit fits strictly.
         if self.used_tokens() > limit {
-            let excess = self.used_tokens() - limit;
-            if let Some(last) = self.entries.iter_mut().rev().find(|e| e.evictable) {
-                let target = last.tokens.saturating_sub(excess);
-                last.content = trim_to_token_cap(&last.content, target);
-                last.tokens = estimate_tokens(&last.content).tokens;
+            for idx in (0..self.entries.len()).rev() {
+                if self.used_tokens() <= limit {
+                    break;
+                }
+                if !self.entries[idx].evictable || self.entries[idx].tokens == 0 {
+                    continue;
+                }
+                let excess = self.used_tokens() - limit;
+                let target = self.entries[idx].tokens.saturating_sub(excess);
+                self.entries[idx].content = trim_to_token_cap(&self.entries[idx].content, target);
+                self.entries[idx].tokens = estimate_tokens(&self.entries[idx].content).tokens;
             }
         }
     }
@@ -175,7 +183,7 @@ impl ContextBudget {
     }
 }
 
-/// Trim `text` so its estimated token count does not exceed `max_tokens`.
+/// Trim `text` so its estimated token count strictly does not exceed `max_tokens`.
 #[must_use]
 pub fn trim_to_token_cap(text: &str, max_tokens: usize) -> String {
     if max_tokens == 0 {
@@ -184,18 +192,53 @@ pub fn trim_to_token_cap(text: &str, max_tokens: usize) -> String {
     if estimate_tokens(text).tokens <= max_tokens {
         return text.to_string();
     }
-    // Conservative chars/3.5 inverse -> ~3 chars per token leaves headroom.
-    let approx_chars = max_tokens.saturating_mul(3);
     let marker = "\n[… truncated to fit token budget …]";
-    let keep = approx_chars.saturating_sub(marker.len());
+    let marker_tokens = estimate_tokens(marker).tokens;
+    if marker_tokens >= max_tokens {
+        // Not enough room for marker; return strictly capped prefix without marker.
+        let mut chars = max_tokens.saturating_mul(3);
+        loop {
+            let end = char_boundary_prefix(text, chars);
+            let slice = &text[..end];
+            if estimate_tokens(slice).tokens <= max_tokens || end == 0 {
+                return slice.to_string();
+            }
+            chars = slice.chars().count().saturating_sub(1);
+        }
+    }
+
+    // Conservative chars/3.5 inverse -> ~3 chars per token leaves headroom.
+    let mut keep = max_tokens
+        .saturating_mul(3)
+        .saturating_sub(marker.chars().count());
+    loop {
+        let end = char_boundary_prefix(text, keep);
+        let mut out = text[..end].to_string();
+        out.push_str(marker);
+        if estimate_tokens(&out).tokens <= max_tokens {
+            return out;
+        }
+        if end == 0 {
+            return if marker_tokens <= max_tokens {
+                marker.to_string()
+            } else {
+                String::new()
+            };
+        }
+        keep = text[..end]
+            .chars()
+            .count()
+            .saturating_sub((keep / 8).max(1));
+    }
+}
+
+fn char_boundary_prefix(text: &str, max_chars: usize) -> usize {
     let mut end = 0usize;
     for (count, (byte_idx, ch)) in text.char_indices().enumerate() {
-        if count >= keep {
+        if count >= max_chars {
             break;
         }
         end = byte_idx + ch.len_utf8();
     }
-    let mut out = text[..end].to_string();
-    out.push_str(marker);
-    out
+    end
 }

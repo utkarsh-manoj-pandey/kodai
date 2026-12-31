@@ -15,7 +15,6 @@ anyhow.workspace = true
 clap.workspace = true
 kodai-context = { path = "../kodai-context" }
 kodai-core = { path = "../kodai-core" }
-kodai-edit = { path = "../kodai-edit" }
 kodai-engine = { path = "../kodai-engine" }
 kodai-governor = { path = "../kodai-governor" }
 kodai-index = { path = "../kodai-index" }
@@ -26,7 +25,6 @@ kodai-safety = { path = "../kodai-safety" }
 kodai-shadow = { path = "../kodai-shadow" }
 kodai-testutil = { path = "../kodai-testutil" }
 kodai-tools = { path = "../kodai-tools" }
-kodai-verify = { path = "../kodai-verify" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,11 +32,6 @@ sysinfo.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
-kodai-models = { path = "../kodai-models" }
-tempfile.workspace = true
 
 [lints]
 workspace = true

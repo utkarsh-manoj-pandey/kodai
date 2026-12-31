@@ -16,6 +16,9 @@ pub struct MemSnapshot {
     pub sys_available: u64,
     /// True if per-process RSS measurement succeeded on this host.
     pub rss_supported: bool,
+    /// True if `engine_pid` was configured and its RSS lookup succeeded this tick.
+    #[serde(default)]
+    pub engine_rss_ok: bool,
 }
 
 impl MemSnapshot {
@@ -71,25 +74,28 @@ impl MemorySource for SysinfoMemorySource {
         let sys_total = self.sys.total_memory();
         let sys_available = self.sys.available_memory();
 
-        let mut pids = vec![self.agent_pid];
-        if let Some(ep) = self.engine_pid {
-            pids.push(ep);
-        }
+        let mut pids = [self.agent_pid, self.agent_pid];
+        let pid_len = if let Some(ep) = self.engine_pid {
+            pids[1] = ep;
+            2
+        } else {
+            1
+        };
         self.sys
-            .refresh_processes(ProcessesToUpdate::Some(&pids), true);
+            .refresh_processes(ProcessesToUpdate::Some(&pids[..pid_len]), true);
 
         let agent_rss = self.sys.process(self.agent_pid).map(|p| p.memory());
         let engine_rss = self
             .engine_pid
-            .and_then(|ep| self.sys.process(ep).map(|p| p.memory()))
-            .unwrap_or(0);
+            .and_then(|ep| self.sys.process(ep).map(|p| p.memory()));
 
         MemSnapshot {
             rss_agent: agent_rss.unwrap_or(0),
-            rss_engine: engine_rss,
+            rss_engine: engine_rss.unwrap_or(0),
             sys_total,
             sys_available,
             rss_supported: agent_rss.is_some(),
+            engine_rss_ok: engine_rss.is_some(),
         }
     }
 }

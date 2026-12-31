@@ -1,13 +1,14 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/utkarsh-manoj-pandey/kodai"
-rust-version = "1.89"
+rust-version = "1.91"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

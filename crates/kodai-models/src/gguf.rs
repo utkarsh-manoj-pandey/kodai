@@ -18,10 +18,10 @@ const GGUF_MAGIC: [u8; 4] = *b"GGUF";
 pub const MAX_KV_ENTRIES: u64 = 16_384;
 /// Maximum single string length accepted (1 MiB).
 pub const MAX_STRING_BYTES: u64 = 1024 * 1024;
-/// Maximum array length accepted while skipping/reading metadata.
-pub const MAX_ARRAY_LEN: u64 = 65_536;
-/// Maximum total header bytes consumed before stopping/failing (16 MiB).
-pub const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum array length accepted while skipping/reading metadata (accommodates 128k-256k tokenizers).
+pub const MAX_ARRAY_LEN: u64 = 1_048_576;
+/// Maximum total header bytes consumed before stopping/failing (64 MiB).
+pub const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum nested array depth.
 const MAX_ARRAY_DEPTH: u8 = 8;
 
@@ -163,6 +163,14 @@ impl<'a, R: Read> BoundedReader<'a, R> {
                 reason: format!("GGUF string length {len} exceeds {MAX_STRING_BYTES} byte cap"),
             });
         }
+        if self.bytes_read.saturating_add(len) > MAX_HEADER_BYTES {
+            return Err(ModelError::CorruptGguf {
+                path: self.path.to_path_buf(),
+                reason: format!(
+                    "GGUF string of {len} bytes would exceed {MAX_HEADER_BYTES} byte header cap"
+                ),
+            });
+        }
         let mut buf = vec![0_u8; len as usize];
         self.read_exact_bounded(&mut buf)?;
         Ok(String::from_utf8_lossy(&buf).into_owned())
@@ -251,13 +259,24 @@ impl<'a, R: Read> BoundedReader<'a, R> {
     }
 }
 
-/// Parse GGUF metadata from an on-disk `.gguf` file without reading tensor weights.
+/// Parse GGUF metadata from an on-disk regular `.gguf` file without reading tensor weights.
 pub fn parse_gguf_file(path: &Path) -> Result<GgufMetadata, ModelError> {
     let file = File::open(path).map_err(|source| ModelError::Io {
         op: "open GGUF file",
         source,
     })?;
-    let size_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let meta_fs = file.metadata().map_err(|source| ModelError::Io {
+        op: "stat GGUF file",
+        source,
+    })?;
+    if !meta_fs.is_file() {
+        return Err(ModelError::CorruptGguf {
+            path: path.to_path_buf(),
+            reason: "target path is not a regular file (refusing FIFO/device/directory)"
+                .to_string(),
+        });
+    }
+    let size_bytes = meta_fs.len();
     let mut reader = BufReader::with_capacity(32 * 1024, file);
     let mut meta = parse_gguf_reader(&mut reader, path)?;
     meta.size_bytes = size_bytes;
@@ -543,5 +562,35 @@ mod tests {
         let valid = build_synthetic_gguf_v3("llama", "m", 15, 8192, 32, 32, 8, 4096, None);
         let mut c5 = Cursor::new(&valid[..valid.len() / 2]);
         assert!(parse_gguf_reader(&mut c5, Path::new("trunc.gguf")).is_err());
+    }
+
+    #[test]
+    fn skips_large_tokenizer_array_above_152k_and_checks_header_cap_before_alloc() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&GGUF_MAGIC);
+        buf.extend_from_slice(&3_u32.to_le_bytes());
+        buf.extend_from_slice(&0_u64.to_le_bytes()); // tensor_count
+        buf.extend_from_slice(&2_u64.to_le_bytes()); // kv_count
+                                                     // Entry 1: tokenizer array with 152_064 UINT8 tokens (Qwen2.5 vocab scale).
+        buf.extend_from_slice(&encode_gguf_str("tokenizer.ggml.token_type"));
+        buf.extend_from_slice(&9_u32.to_le_bytes()); // ARRAY
+        buf.extend_from_slice(&0_u32.to_le_bytes()); // UINT8
+        buf.extend_from_slice(&152_064_u64.to_le_bytes());
+        buf.resize(buf.len() + 152_064, 0);
+        // Entry 2: general.architecture
+        buf.extend_from_slice(&encode_gguf_str("general.architecture"));
+        buf.extend_from_slice(&8_u32.to_le_bytes());
+        buf.extend_from_slice(&encode_gguf_str("qwen2"));
+
+        let mut cursor = Cursor::new(&buf);
+        let meta = parse_gguf_reader(&mut cursor, Path::new("qwen152k.gguf")).expect("parse 152k");
+        assert_eq!(meta.architecture.as_deref(), Some("qwen2"));
+
+        // Pre-allocation header-cap check: bytes_read near limit rejects string before alloc.
+        let str_len_hdr = 100_u64.to_le_bytes();
+        let mut c = Cursor::new(&str_len_hdr[..]);
+        let mut br = BoundedReader::new(&mut c, Path::new("cap.gguf"));
+        br.bytes_read = MAX_HEADER_BYTES - 10;
+        assert!(br.read_gguf_string(3).is_err());
     }
 }

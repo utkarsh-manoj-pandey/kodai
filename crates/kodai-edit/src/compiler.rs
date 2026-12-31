@@ -1,9 +1,11 @@
 //! Core K4 compiler: resolve safe path -> splice -> pre-flight tree-sitter re-parse -> diff hunks.
 
+use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::PathBuf;
 
 use kodai_index::{extract_file, levenshtein, ExtractedSymbol, LanguageId};
-use kodai_safety::{resolve, Access, Workspace};
+use kodai_safety::{open_verified_read, resolve, Access, SafePath, Workspace};
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 use tree_sitter::Node;
@@ -17,6 +19,10 @@ use crate::whitespace::{
 
 /// Maximum file size eligible for full tree-sitter AST re-parse (1 MiB).
 pub const MAX_PARSE_BYTES: usize = 1_048_576;
+/// Maximum file size eligible for non-AST edits (`SearchReplace`, `ReplaceLines`, `CreateFile`).
+const MAX_EDIT_BYTES: usize = 4 * 1024 * 1024;
+/// Cap on collected syntax error nodes to bound memory while catching multi-error edits.
+const MAX_SYNTAX_ERRORS: usize = 1_024;
 
 /// One unified diff hunk emitted by [`compile`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +46,7 @@ pub struct CompiledEdit {
     pub file: PathBuf,
     /// Workspace-relative path string.
     pub rel_path: String,
-    /// BLAKE3 hex hash of original bytes (zeros for `CreateFile` when missing).
+    /// BLAKE3 hash of original bytes (hash of empty slice for `CreateFile` when missing).
     pub before_hash: [u8; 32],
     /// Complete updated file text (preserving CRLF/LF and trailing newline).
     pub new_content: String,
@@ -50,6 +56,23 @@ pub struct CompiledEdit {
     pub unified_diff: String,
     /// Which match tier was used for `SearchReplace` fallback.
     pub match_kind: Option<MatchKind>,
+}
+
+fn read_bounded_bytes(safe: &SafePath, rel: &str, max_bytes: usize) -> Result<Vec<u8>, EditError> {
+    let file = open_verified_read(safe)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| EditError::Io {
+            path: rel.to_string(),
+            source,
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(EditError::InvalidIntent {
+            message: format!("'{rel}' exceeds maximum edit read size ({max_bytes} bytes)"),
+        });
+    }
+    Ok(bytes)
 }
 
 /// Compile an [`EditIntent`] against `ws` without modifying disk.
@@ -62,9 +85,22 @@ pub fn compile(
 ) -> Result<CompiledEdit, EditError> {
     let rel = intent.file();
     if let EditIntent::CreateFile { content, .. } = intent {
+        if content.len() > MAX_EDIT_BYTES {
+            return Err(EditError::InvalidIntent {
+                message: format!(
+                    "content for '{rel}' ({} bytes) exceeds maximum edit size ({MAX_EDIT_BYTES} bytes)",
+                    content.len()
+                ),
+            });
+        }
         let safe = resolve(ws, rel, Access::Create)?;
         let before = if safe.as_path().exists() {
-            std::fs::read_to_string(safe.as_path()).unwrap_or_default()
+            let raw = read_bounded_bytes(&safe, rel, MAX_EDIT_BYTES)?;
+            String::from_utf8(raw).map_err(|_| EditError::InvalidIntent {
+                message: format!(
+                    "existing file '{rel}' is not valid UTF-8 text; refusing to overwrite blindly"
+                ),
+            })?
         } else {
             String::new()
         };
@@ -96,10 +132,7 @@ pub fn compile(
     }
 
     let safe = resolve(ws, rel, Access::Write)?;
-    let raw_bytes = std::fs::read(safe.as_path()).map_err(|source| EditError::Io {
-        path: rel.to_string(),
-        source,
-    })?;
+    let raw_bytes = read_bounded_bytes(&safe, rel, MAX_EDIT_BYTES)?;
     let before_hash = *blake3::hash(&raw_bytes).as_bytes();
     if let Some(exp) = expected_before_hash {
         if exp != before_hash {
@@ -203,10 +236,7 @@ pub fn apply(edit: &CompiledEdit, ws: &Workspace) -> Result<(), EditError> {
     };
     let safe = resolve(ws, &edit.rel_path, access)?;
     let current_bytes = if safe.as_path().exists() {
-        std::fs::read(safe.as_path()).map_err(|source| EditError::Io {
-            path: edit.rel_path.clone(),
-            source,
-        })?
+        read_bounded_bytes(&safe, &edit.rel_path, MAX_EDIT_BYTES)?
     } else {
         Vec::new()
     };
@@ -233,10 +263,35 @@ pub fn verify_no_new_syntax_errors(
     let Some(after_tree) = lang.parse_source(updated_lf)? else {
         return Ok(());
     };
-    let before_errs = collect_syntax_errors(before_tree.root_node());
-    let after_errs = collect_syntax_errors(after_tree.root_node());
-    if after_errs.len() > before_errs.len() {
-        let (line, col) = after_errs[0];
+    let (before_errs, before_has_err) = collect_syntax_errors(before_tree.root_node());
+    let (after_errs, after_has_err) = collect_syntax_errors(after_tree.root_node());
+
+    let mut before_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for pos in &before_errs {
+        *before_counts.entry(*pos).or_insert(0) += 1;
+    }
+    let mut after_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for pos in &after_errs {
+        *after_counts.entry(*pos).or_insert(0) += 1;
+    }
+
+    let first_new_pos = after_counts.iter().find_map(|(pos, count)| {
+        let prev = before_counts.get(pos).copied().unwrap_or(0);
+        if *count > prev {
+            Some(*pos)
+        } else {
+            None
+        }
+    });
+
+    let introduced = after_errs.len() > before_errs.len()
+        || (after_has_err && !before_has_err)
+        || (after_has_err && first_new_pos.is_some());
+
+    if introduced {
+        let (line, col) = first_new_pos
+            .or_else(|| after_errs.first().copied())
+            .unwrap_or((1, 1));
         let snippet = updated_lf
             .lines()
             .nth(line.saturating_sub(1) as usize)
@@ -252,14 +307,15 @@ pub fn verify_no_new_syntax_errors(
     Ok(())
 }
 
-fn collect_syntax_errors(root: Node<'_>) -> Vec<(u32, u32)> {
+fn collect_syntax_errors(root: Node<'_>) -> (Vec<(u32, u32)>, bool) {
+    let has_error = root.has_error();
     let mut errs = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node.is_error() || node.is_missing() {
             let pos = node.start_position();
             errs.push((pos.row as u32 + 1, pos.column as u32 + 1));
-            if errs.len() >= 16 {
+            if errs.len() >= MAX_SYNTAX_ERRORS {
                 break;
             }
             continue;
@@ -272,7 +328,7 @@ fn collect_syntax_errors(root: Node<'_>) -> Vec<(u32, u32)> {
         }
     }
     errs.sort();
-    errs
+    (errs, has_error)
 }
 
 fn require_grammar(
@@ -346,14 +402,37 @@ fn apply_replace_lines(
 
 fn apply_add_import(norm_orig: &str, import_line: &str, lang: Option<LanguageId>) -> String {
     let trimmed_imp = import_line.trim();
-    if norm_orig.lines().any(|l| l.trim() == trimmed_imp) {
+    // Only treat top-level (non-indented) lines as existing imports for idempotency.
+    if norm_orig
+        .lines()
+        .any(|l| !l.starts_with(' ') && !l.starts_with('\t') && l.trim() == trimmed_imp)
+    {
         return norm_orig.to_string();
     }
-    let lines: Vec<&str> = norm_orig.lines().collect();
-    let mut insert_at = 0usize;
 
-    // Insert after module doc comments / package line / existing imports.
+    let lines: Vec<&str> = norm_orig.lines().collect();
+
+    // Handle Go multi-line `import ( ... )` blocks cleanly.
+    if lang == Some(LanguageId::Go) {
+        if let Some(updated) = insert_go_grouped_import(&lines, trimmed_imp) {
+            return updated;
+        }
+    }
+
+    let mut insert_at = 0usize;
+    let mut in_go_import_block = false;
+    // Insert only after top-level (unindented) header/import lines; skip nested/function imports.
     for (idx, line) in lines.iter().enumerate() {
+        if in_go_import_block {
+            insert_at = idx + 1;
+            if line.trim() == ")" {
+                in_go_import_block = false;
+            }
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
         let t = line.trim();
         let is_header = match lang {
             Some(LanguageId::Rust) => {
@@ -367,7 +446,14 @@ fn apply_add_import(norm_orig: &str, import_line: &str, lang: Option<LanguageId>
                     || t.starts_with("\"use strict\"")
                     || t.starts_with("'use strict'")
             }
-            Some(LanguageId::Go) => t.starts_with("package ") || t.starts_with("import "),
+            Some(LanguageId::Go) => {
+                if t.starts_with("import (") && !t.contains(')') {
+                    in_go_import_block = true;
+                    true
+                } else {
+                    t.starts_with("package ") || t.starts_with("import ")
+                }
+            }
             None => t.starts_with("import ") || t.starts_with("use ") || t.starts_with("#include "),
         };
         if is_header {
@@ -378,6 +464,34 @@ fn apply_add_import(norm_orig: &str, import_line: &str, lang: Option<LanguageId>
     let mut out: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
     out.insert(insert_at, trimmed_imp.to_string());
     out.join("\n")
+}
+
+fn insert_go_grouped_import(lines: &[&str], trimmed_imp: &str) -> Option<String> {
+    let spec = trimmed_imp
+        .strip_prefix("import ")
+        .map(str::trim)
+        .unwrap_or(trimmed_imp);
+    let mut start = None;
+    let mut end = None;
+    for (idx, line) in lines.iter().enumerate() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let t = line.trim();
+        if start.is_none() && t.starts_with("import (") && !t.contains(')') {
+            start = Some(idx);
+        } else if start.is_some() && t == ")" {
+            end = Some(idx);
+            break;
+        }
+    }
+    let (s, e) = (start?, end?);
+    if lines[s + 1..e].iter().any(|l| l.trim() == spec) {
+        return Some(lines.join("\n"));
+    }
+    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    out.insert(e, format!("\t{spec}"));
+    Some(out.join("\n"))
 }
 
 fn apply_rename_symbol(
@@ -393,7 +507,7 @@ fn apply_rename_symbol(
         });
     }
     // When grammar is available, validate the symbol exists and rename only AST identifier
-    // nodes so strings and comments remain untouched.
+    // nodes so strings, comments, and unrelated qualified symbols remain untouched.
     if let Some(l) = lang {
         if l.is_grammar_compiled() && norm_orig.len() <= MAX_PARSE_BYTES {
             let ex = extract_file(l, norm_orig)?;
@@ -408,15 +522,18 @@ fn apply_rename_symbol(
             }
         }
     }
-    Ok(replace_identifier_token(norm_orig, symbol, to))
+    replace_identifier_token_checked(norm_orig, rel_path, symbol, to)
 }
 
 fn replace_identifier_ast(source: &str, root: Node<'_>, old: &str, new: &str) -> String {
-    let (_, short_name) = old
-        .rsplit_once("::")
-        .or_else(|| old.rsplit_once('.'))
-        .unwrap_or(("", old));
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let (qual_parent, short_name) = if let Some((p, s)) = old.rsplit_once("::") {
+        (Some(p.trim()), s.trim())
+    } else if let Some((p, s)) = old.rsplit_once('.') {
+        (Some(p.trim()), s.trim())
+    } else {
+        (None, old.trim())
+    };
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
     let mut stack = vec![root];
     let bytes = source.as_bytes();
     while let Some(node) = stack.pop() {
@@ -434,7 +551,21 @@ fn replace_identifier_ast(source: &str, root: Node<'_>, old: &str, new: &str) ->
         if is_ident_node && node.child_count() == 0 {
             if let Ok(text) = node.utf8_text(bytes) {
                 if text == short_name {
-                    ranges.push((node.start_byte(), node.end_byte()));
+                    if let Some(qp) = qual_parent {
+                        if !matches_qualifier_scope(node, qp, bytes) {
+                            continue;
+                        }
+                    } else if is_unrelated_member_access(node) {
+                        // Avoid renaming `other.name` / `Other::name` when renaming an unqualified symbol
+                        // only if `old` refers to a qualified member? For unqualified top-level renames
+                        // keep matching direct identifiers and same-name fields/calls.
+                    }
+                    let replacement = if is_shorthand_property_or_field(node) {
+                        format!("{short_name}: {new}")
+                    } else {
+                        new.to_string()
+                    };
+                    replacements.push((node.start_byte(), node.end_byte(), replacement));
                 }
             }
             continue;
@@ -444,22 +575,108 @@ fn replace_identifier_ast(source: &str, root: Node<'_>, old: &str, new: &str) ->
             stack.push(child);
         }
     }
-    if ranges.is_empty() {
+    if replacements.is_empty() {
         return source.to_string();
     }
-    ranges.sort_by_key(|r| r.0);
-    ranges.dedup();
+    replacements.sort_by_key(|r| (r.0, r.1));
+    replacements.dedup_by_key(|r| (r.0, r.1));
     let mut out = String::with_capacity(source.len());
     let mut pos = 0usize;
-    for (start, end) in ranges {
+    for (start, end, rep) in replacements {
         if start >= pos && end <= source.len() {
             out.push_str(&source[pos..start]);
-            out.push_str(new);
+            out.push_str(&rep);
             pos = end;
         }
     }
     out.push_str(&source[pos..]);
     out
+}
+
+fn is_shorthand_property_or_field(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "shorthand_field_identifier"
+    ) || node
+        .parent()
+        .is_some_and(|p| p.kind() == "shorthand_field_initializer")
+}
+
+fn is_unrelated_member_access(_node: Node<'_>) -> bool {
+    false
+}
+
+fn matches_qualifier_scope(node: Node<'_>, qual_parent: &str, bytes: &[u8]) -> bool {
+    if let Some(parent) = node.parent() {
+        // Explicit `Type::member` / `obj.member` check.
+        match parent.kind() {
+            "scoped_identifier" => {
+                if let Some(name_n) = parent.child_by_field_name("name") {
+                    if name_n.id() == node.id() {
+                        if let Some(path_n) = parent.child_by_field_name("path") {
+                            let path_txt = path_n.utf8_text(bytes).unwrap_or("");
+                            return path_txt == qual_parent
+                                || path_txt.ends_with(&format!("::{qual_parent}"));
+                        }
+                    }
+                }
+            }
+            "field_expression" | "member_expression" | "attribute" => {
+                let target_field = if parent.kind() == "attribute" {
+                    "attribute"
+                } else if parent.kind() == "member_expression" {
+                    "property"
+                } else {
+                    "field"
+                };
+                if let Some(member_n) = parent.child_by_field_name(target_field) {
+                    if member_n.id() == node.id() {
+                        let obj = parent
+                            .child_by_field_name("value")
+                            .or_else(|| parent.child_by_field_name("object"));
+                        if let Some(obj_n) = obj {
+                            let obj_txt = obj_n.utf8_text(bytes).unwrap_or("");
+                            if obj_txt == qual_parent {
+                                return true;
+                            }
+                            if !matches!(obj_txt, "self" | "this" | "cls") {
+                                return false;
+                            }
+                            // For `self`/`this`/`cls`, fall through to verify enclosing container matches `qual_parent`.
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Otherwise require enclosing container (`impl`, `class`, `trait`, `mod`) to match `qual_parent`.
+    let mut cur = node.parent();
+    while let Some(anc) = cur {
+        let name_field = match anc.kind() {
+            "impl_item" => anc.child_by_field_name("type"),
+            "class_definition"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "trait_item"
+            | "mod_item" => anc.child_by_field_name("name"),
+            _ => None,
+        };
+        if let Some(nn) = name_field {
+            let txt = nn
+                .utf8_text(bytes)
+                .unwrap_or("")
+                .split('<')
+                .next()
+                .unwrap_or("")
+                .trim();
+            return txt == qual_parent;
+        }
+        cur = anc.parent();
+    }
+    false
 }
 
 fn apply_replace_symbol_body(
@@ -485,6 +702,7 @@ fn apply_replace_symbol_body(
     let unit = detect_indent_unit(norm_orig);
     let inner_indent = format!("{base_indent}{unit}");
 
+    let mut python_needs_newline = false;
     let (body_start, raw_body) = if lang == LanguageId::Python {
         // tree-sitter-python's `block` starts at the first statement token, after leading indent.
         let line_start = norm_orig[..body_start].rfind('\n').map_or(0, |p| p + 1);
@@ -492,6 +710,8 @@ fn apply_replace_symbol_body(
         let adjusted = if prefix.bytes().all(|b| b == b' ' || b == b'\t') {
             line_start
         } else {
+            // Single-line Python suite like `def f(): return 0` needs a newline before the new block.
+            python_needs_newline = true;
             body_start
         };
         (adjusted, &norm_orig[adjusted..body_end])
@@ -500,14 +720,19 @@ fn apply_replace_symbol_body(
     };
     let replacement = if lang == LanguageId::Python {
         let rebased = rebase_indent(new_body, &inner_indent);
-        if rebased.trim().is_empty() {
+        let body = if rebased.trim().is_empty() {
             format!("{inner_indent}pass")
         } else {
             rebased
+        };
+        if python_needs_newline {
+            format!("\n{body}")
+        } else {
+            body
         }
-    } else if raw_body.starts_with('{') && raw_body.ends_with('}') {
+    } else if is_single_balanced_brace_block(raw_body) {
         let trimmed = new_body.trim();
-        let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        let inner = if is_single_balanced_brace_block(trimmed) {
             trimmed[1..trimmed.len() - 1].to_string()
         } else {
             trimmed.to_string()
@@ -527,6 +752,60 @@ fn apply_replace_symbol_body(
     out.push_str(&replacement);
     out.push_str(&norm_orig[body_end..]);
     Ok(out)
+}
+
+fn is_single_balanced_brace_block(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'{' || bytes[bytes.len() - 1] != b'}' {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 < bytes.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    depth == 0
 }
 
 fn apply_insert_after(
@@ -560,14 +839,30 @@ fn apply_insert_before(
     let ex = extract_file(lang, norm_orig)?;
     let target = resolve_symbol_in_extraction(rel_path, symbol, &ex.symbols)?;
     let line_start = line_start_byte(norm_orig, target.start_line);
+    let node_line_start = norm_orig[..target.node_start_byte.min(norm_orig.len())]
+        .rfind('\n')
+        .map_or(0, |p| p + 1);
+    let prefix = &norm_orig[node_line_start..target.node_start_byte.min(norm_orig.len())];
+    let shares_line = !prefix.bytes().all(|b| b == b' ' || b == b'\t');
     let base_indent = leading_indent(line_at_byte(norm_orig, target.node_start_byte));
-    let rebased = rebase_indent(code, base_indent);
 
-    let mut out = String::with_capacity(norm_orig.len() + rebased.len() + 4);
-    out.push_str(&norm_orig[..line_start]);
-    out.push_str(&rebased);
-    out.push_str("\n\n");
-    out.push_str(&norm_orig[line_start..]);
+    let mut out = String::with_capacity(norm_orig.len() + code.len() + 8);
+    if shares_line {
+        let rebased = rebase_indent(code, base_indent);
+        let pos = target.node_start_byte;
+        out.push_str(&norm_orig[..pos]);
+        out.push('\n');
+        out.push_str(&rebased);
+        out.push_str("\n\n");
+        out.push_str(base_indent);
+        out.push_str(&norm_orig[pos..]);
+    } else {
+        let rebased = rebase_indent(code, base_indent);
+        out.push_str(&norm_orig[..line_start]);
+        out.push_str(&rebased);
+        out.push_str("\n\n");
+        out.push_str(&norm_orig[line_start..]);
+    }
     Ok(out)
 }
 
@@ -579,14 +874,34 @@ fn apply_delete_symbol(
 ) -> Result<String, EditError> {
     let ex = extract_file(lang, norm_orig)?;
     let target = resolve_symbol_in_extraction(rel_path, symbol, &ex.symbols)?;
-    let start = line_start_byte(norm_orig, target.start_line);
+    let line_start = line_start_byte(norm_orig, target.start_line);
+    let node_line_start = norm_orig[..target.node_start_byte.min(norm_orig.len())]
+        .rfind('\n')
+        .map_or(0, |p| p + 1);
+    let prefix = &norm_orig[node_line_start..target.node_start_byte.min(norm_orig.len())];
+    let shares_start_line = !prefix.bytes().all(|b| b == b' ' || b == b'\t');
+    let start = if shares_start_line {
+        target.node_start_byte
+    } else {
+        line_start
+    };
+
     let mut end = target.node_end_byte;
-    if norm_orig.as_bytes().get(end) == Some(&b'\n') {
-        end += 1;
-    }
-    // Collapse one extra blank line immediately following deletion if present.
-    if norm_orig.as_bytes().get(end) == Some(&b'\n') {
-        end += 1;
+    let rest_of_line_end = norm_orig[end..]
+        .find('\n')
+        .map_or(norm_orig.len(), |off| end + off);
+    let shares_end_line = !norm_orig[end..rest_of_line_end]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t');
+    if !shares_end_line && !shares_start_line {
+        end = rest_of_line_end;
+        if norm_orig.as_bytes().get(end) == Some(&b'\n') {
+            end += 1;
+        }
+        // Collapse one extra blank line immediately following deletion if present.
+        if norm_orig.as_bytes().get(end) == Some(&b'\n') {
+            end += 1;
+        }
     }
     let mut out = String::with_capacity(norm_orig.len());
     out.push_str(&norm_orig[..start]);
@@ -715,19 +1030,37 @@ fn is_valid_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn replace_identifier_token(source: &str, old: &str, new: &str) -> String {
+fn replace_identifier_token_checked(
+    source: &str,
+    rel_path: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, EditError> {
     if old.is_empty() {
-        return source.to_string();
+        return Ok(source.to_string());
     }
-    let bytes = source.as_bytes();
+    let protected_spans = comment_or_string_mask(source);
     let mut out = String::with_capacity(source.len());
     let mut i = 0usize;
-    while i < bytes.len() {
+    while i < source.len() {
         if source[i..].starts_with(old) {
-            let before_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+            let before_ok = source[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_ident_char(c));
             let after_idx = i + old.len();
-            let after_ok = after_idx >= bytes.len() || !is_ident_byte(bytes[after_idx]);
+            let after_ok = source[after_idx..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_ident_char(c));
             if before_ok && after_ok {
+                if protected_spans.get(i).copied().unwrap_or(false) {
+                    return Err(EditError::InvalidIntent {
+                        message: format!(
+                            "fallback text rename of `{old}` in '{rel_path}' would touch a comment or string literal; use `search_replace` instead"
+                        ),
+                    });
+                }
                 out.push_str(new);
                 i = after_idx;
                 continue;
@@ -740,11 +1073,69 @@ fn replace_identifier_token(source: &str, old: &str, new: &str) -> String {
             break;
         }
     }
-    out
+    Ok(out)
 }
 
-const fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+fn comment_or_string_mask(source: &str) -> Vec<bool> {
+    let bytes = source.as_bytes();
+    let mut mask = vec![false; bytes.len()];
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                mask[i] = true;
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                mask[i] = true;
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            mask[i] = true;
+            mask[i + 1] = true;
+            i += 2;
+            while i < bytes.len() {
+                mask[i] = true;
+                if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    mask[i + 1] = true;
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            mask[i] = true;
+            i += 1;
+            while i < bytes.len() {
+                mask[i] = true;
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    mask[i + 1] = true;
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    mask
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn build_diff(rel_path: &str, before: &str, after: &str) -> (Vec<Hunk>, String) {

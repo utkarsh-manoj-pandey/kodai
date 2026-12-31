@@ -10,11 +10,15 @@ Thanks for helping! Kodai is MIT-licensed and built around three pillars: **low 
 - Keep dependencies minimal; justify new ones (purpose, license, size/RAM cost).
 
 ## Dev setup
+Requires Rust `1.91+` (`rust-toolchain.toml` tracks `stable`).
 ```bash
 git clone https://github.com/utkarsh-manoj-pandey/kodai.git && cd kodai
 cargo build
 cargo test --workspace
-cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo doc --workspace --no-deps
+cargo deny check   # optional locally, enforced in CI (`cargo install cargo-deny`)
 ```
 
 ## Commits
@@ -27,7 +31,7 @@ By contributing you agree your contribution is licensed under the MIT License. S
 Open an issue using the *Original feature proposal* template. State the pillar served, RAM cost, cross-platform notes, and an acceptance test idea.
 
 ## Hardware testing
-GPU/OS-specific results are very welcome: follow `instructions/README/docs/MANUAL_TESTS.md` and attach results (use the `needs-hardware-testing` label).
+GPU/OS-specific results are very welcome: follow [`docs/MANUAL_TESTS.md`](docs/MANUAL_TESTS.md) and attach results (use the `needs-hardware-testing` label).
 
 ## Code of Conduct
-Participation is governed by `CODE_OF_CONDUCT.md`.
+Participation is governed by [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).

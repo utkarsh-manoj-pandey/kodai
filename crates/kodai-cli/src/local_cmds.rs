@@ -12,7 +12,7 @@ use kodai_engine::{
     backend_impl, benchmark_provider, find_system_llama_server, install_asset, now_unix_secs,
     probe_hardware, recommend_backend, BackendCapability, BackendKind, BackendProfile,
     EngineManager, EngineManifest, EngineParams, EngineSupervisor, IdleUnloader, KvCacheStore,
-    LocalEngineConfig, LocalEngineProvider, SupervisorConfig, DEFAULT_KV_CACHE_DISK_BYTES,
+    LocalEngineConfig, LocalEngineProvider, SupervisorConfig,
 };
 use kodai_ledger::AuditLog;
 use kodai_models::{
@@ -295,7 +295,13 @@ pub async fn run_models_action(action: ModelsAction, paths: &Paths) -> Result<i3
             let vram_free = hw
                 .devices
                 .iter()
-                .filter(|d| !d.is_software)
+                .filter(|d| {
+                    !d.is_software
+                        && d.backend != BackendKind::Cpu
+                        && backend_impl(d.backend)
+                            .capability_for(std::env::consts::OS, std::env::consts::ARCH)
+                            .is_supported()
+                })
                 .filter_map(|d| d.vram_free_mb.or(d.vram_total_mb))
                 .max();
             let rec = recommend(hw.ram_total_mb, hw.ram_available_mb, vram_free, &meta);
@@ -367,6 +373,7 @@ pub async fn run_tune(paths: &Paths, model_arg: Option<&str>, json_out: bool) ->
     let mut ranked = Vec::new();
     for (backend, bin, _) in &candidates {
         let mut sup_cfg = SupervisorConfig::new(bin.clone(), *backend, model_path.clone());
+        sup_cfg.key_dir = Some(paths.runtime.join("engine-keys"));
         if *backend == BackendKind::Cpu {
             sup_cfg.params.gpu_layers = Some(0);
             sup_cfg.params.device = Some("none".to_string());
@@ -374,7 +381,13 @@ pub async fn run_tune(paths: &Paths, model_arg: Option<&str>, json_out: bool) ->
             sup_cfg.params.gpu_layers = Some(rec_ngl);
         }
         let t0 = Instant::now();
-        let mut sup = EngineSupervisor::start(sup_cfg).await?;
+        let mut sup = match EngineSupervisor::start(sup_cfg).await {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("warn: failed to start engine for backend '{backend}': {err}");
+                continue;
+            }
+        };
         let load_ms = t0.elapsed().as_millis() as u64;
         let provider = LocalEngineProvider::new(LocalEngineConfig::new(
             sup.base_url(),
@@ -457,6 +470,38 @@ pub async fn run_local_engine_task(
     prior_messages: Option<Vec<Message>>,
     cancellation: CancellationToken,
 ) -> Result<i32> {
+    let (code, _steps) = run_local_engine_task_with_steps(
+        paths,
+        workspace,
+        cfg,
+        task,
+        model_override,
+        max_steps_override,
+        mode_override,
+        approval,
+        json_out,
+        prior_messages,
+        cancellation,
+    )
+    .await?;
+    Ok(code)
+}
+
+/// Variant of [`run_local_engine_task`] returning `(exit_code, steps_executed)` for eval reporting.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_local_engine_task_with_steps(
+    paths: &Paths,
+    workspace: &Path,
+    cfg: &Config,
+    task: &str,
+    model_override: Option<&str>,
+    max_steps_override: Option<u32>,
+    mode_override: Option<Mode>,
+    approval: &dyn ApprovalHandler,
+    json_out: bool,
+    prior_messages: Option<Vec<Message>>,
+    cancellation: CancellationToken,
+) -> Result<(i32, u32)> {
     let mod_reg = ModelRegistry::open_in_data_dir(&paths.data)?;
     let model_spec = model_override
         .map(str::to_string)
@@ -510,16 +555,11 @@ pub async fn run_local_engine_task(
         .map(|m| recommend(hw.ram_total_mb, hw.ram_available_mb, vram_free, m));
 
     let chosen_backend = match config_preferred_backend {
-        Some(pref)
-            if backend_impl(pref)
-                .capability(std::env::consts::OS)
-                .is_supported() =>
-        {
-            pref
-        }
+        Some(pref) if pref == resolved.backend => pref,
         _ => recommend_backend(&hw.devices, &[resolved.backend], std::env::consts::OS),
     };
     let mut sup_cfg = SupervisorConfig::new(resolved.binary, chosen_backend, model_path.clone());
+    sup_cfg.key_dir = Some(paths.runtime.join("engine-keys"));
     let ctx_size = match cfg.engine.context_size {
         AutoOrU64::Fixed(n) => u32::try_from(n)
             .map_err(|_| anyhow::anyhow!("engine.context_size ({n}) exceeds u32::MAX"))?,
@@ -549,7 +589,11 @@ pub async fn run_local_engine_task(
     let slot_save_path = if cfg.engine.snapshot_prefix_cache {
         let dir = mgr.kv_cache_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let _kv_store = KvCacheStore::new(dir.clone(), DEFAULT_KV_CACHE_DISK_BYTES);
+        let max_bytes = cfg.engine.kv_cache_disk_mb.saturating_mul(1024 * 1024);
+        let kv_store = KvCacheStore::new(dir.clone(), max_bytes);
+        if let Err(err) = kv_store.enforce_budget() {
+            eprintln!("warn: KV cache budget/orphan pruning skipped ({err})");
+        }
         Some(dir)
     } else {
         None
@@ -588,19 +632,27 @@ pub async fn run_local_engine_task(
     let tools = ToolRegistry::with_builtins();
     let sessions = SessionStore::new(&paths.data);
     let audit_dir = paths.state.join("audit");
-    let audit_log = AuditLog::open(&audit_dir).ok();
+    let audit_log = match AuditLog::open(&audit_dir) {
+        Ok(log) => log,
+        Err(err) => {
+            supervisor.shutdown();
+            bail!(
+                "Could not open audit log at '{}'.\nWhy: {err}\nTry: run `kodai audit verify` or check directory permissions.",
+                audit_dir.display()
+            );
+        }
+    };
     let ram_mb = match cfg.budget.ram_mb {
         AutoOrU64::Auto => None,
         AutoOrU64::Fixed(mb) => Some(mb),
     };
-    let mut agent = AgentLoop::new(&provider, &tools, approval, Some(&sessions))
+    let agent = AgentLoop::new(&provider, &tools, approval, Some(&sessions))
         .with_budget(crate::budget_from_config(cfg, max_steps_override))
         .with_ram_budget_mb(ram_mb)
         .with_local_only(cfg.general.local_only)
-        .with_engine_pid(Some(engine_pid));
-    if let Some(ref al) = audit_log {
-        agent = agent.with_audit_log(al);
-    }
+        .with_allow_cloud_fallback(cfg.routing.allow_cloud_fallback)
+        .with_engine_pid(Some(engine_pid))
+        .with_audit_log(&audit_log);
 
     let run_res = agent
         .run(
@@ -637,7 +689,7 @@ pub async fn run_local_engine_task(
         );
     }
 
-    Ok(if outcome.finished { 0 } else { 4 })
+    Ok((if outcome.finished { 0 } else { 4 }, outcome.steps))
 }
 
 fn resolve_model_path(

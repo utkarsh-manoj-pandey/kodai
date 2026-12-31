@@ -32,7 +32,7 @@ Also non-negotiable: **safety is enforced in code/OS, never only in prompts** (`
 |---|---|
 | `00_START_HERE.md` | This file: protocol and rules for you. |
 | `01`–`02` | Vision, principles, feature overview. |
-| `03_kodai_originals_K1-K20.md` | **Features nobody else combines** (RAM Governor, Model Exam, Structural Edit Compiler, Egress Ledger, Shadow Workspace, GPU Mesh failover, …). |
+| `03_kodai_originals_K1-K20.md` | **Built-in differentiator features** (RAM Governor, Model Exam, Structural Edit Compiler, Egress Ledger, Shadow Workspace, GPU Mesh failover, …). |
 | `03b_originals_wave2_K21-K26.md` | Second wave of original features (Resource Arbiter, Trust Ladder, Scope Guard, LAN Mesh, …). |
 | `03c_originals_implementation_blueprints.md` | **Per-original implementation blueprints** (types, algorithms, config, tests, RAM cost). |
 | `04`–`19` | Architecture, providers, local inference + GPU, small-model scaffolding, context, tools, safety, cross-platform, RAM budget, UX, config, extensibility, data model, observability, testing, CI/CD. |

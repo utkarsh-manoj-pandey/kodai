@@ -1,8 +1,12 @@
 //! Hash-chained, append-only JSONL audit log with size-capped rotation and verification.
+//!
+//! Single-writer semantics: one [`AuditLog`] writer should own a given directory at
+//! a time (multi-process writers must coordinate externally).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,10 +19,17 @@ use thiserror::Error;
 pub const MAX_AUDIT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum number of rotated audit archive files retained on disk.
 pub const MAX_ROTATED_AUDIT_FILES: usize = 16;
+/// Maximum single JSONL line length accepted when streaming audit files (1 MiB).
+const MAX_AUDIT_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum `audit.anchor.json` size accepted (64 KiB).
+const MAX_ANCHOR_BYTES: u64 = 64 * 1024;
 /// Genesis `prev_hash` for the first audit log file.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Fsync every N appended records.
 const FSYNC_EVERY_N: u64 = 8;
+
+/// Monotonic temp-file suffix counter for atomic anchor writes.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Errors returned by audit log operations.
 #[derive(Debug, Error)]
@@ -119,7 +130,7 @@ pub struct AuditRecord {
     pub seq: u64,
     /// Unix epoch seconds.
     pub timestamp_secs: u64,
-    /// Optional session ID.
+    /// Optional session ID (redacted before hashing/writing).
     pub session_id: String,
     /// Previous record hash (or [`GENESIS_HASH`]).
     pub prev_hash: String,
@@ -183,20 +194,50 @@ impl AuditLog {
         })?;
 
         let active_path = dir.join("audit.jsonl");
-        let (prev_hash, next_seq, current_bytes) = if active_path.exists() {
-            read_tail_state(&active_path)?
-        } else {
-            (GENESIS_HASH.to_string(), 0, 0)
+        let active_len = match fs::symlink_metadata(&active_path) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(AuditError::Codec {
+                        message: format!(
+                            "active audit log '{}' is not a regular file",
+                            active_path.display()
+                        ),
+                    });
+                }
+                Some(meta.len())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(AuditError::Io {
+                    path: active_path,
+                    source: e,
+                });
+            }
         };
 
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&active_path)
-            .map_err(|e| AuditError::Io {
-                path: active_path.clone(),
-                source: e,
-            })?;
+        let (prev_hash, next_seq, current_bytes) = if let Some(len) = active_len.filter(|&l| l > 0)
+        {
+            let (h, s, _) = read_tail_state(&active_path)?;
+            (h, s, len)
+        } else {
+            // Active file is missing or empty: resume from the latest rotated archive
+            // or `audit.anchor.json` so the chain never silently resets to GENESIS_HASH.
+            let rotated = collect_rotated_indexed(&dir)?;
+            if let Some((_, latest_path)) = rotated.last() {
+                let (h, s, _) = read_tail_state(latest_path)?;
+                (h, s, 0)
+            } else {
+                let anchor_path = dir.join("audit.anchor.json");
+                if anchor_path.exists() {
+                    let anchor = read_anchor(&anchor_path)?;
+                    (anchor.carry_hash, anchor.next_seq, 0)
+                } else {
+                    (GENESIS_HASH.to_string(), 0, 0)
+                }
+            }
+        };
+
+        let file = open_append_private_regular(&active_path)?;
         restrict_file_mode_0600(&active_path);
 
         Ok(Self {
@@ -214,6 +255,9 @@ impl AuditLog {
     }
 
     /// Append an [`AuditEventKind`] (redacting secrets before hashing and writing).
+    ///
+    /// Note: if `write_all` fails mid-record (e.g., `ENOSPC`), in-memory state is not
+    /// advanced and `verify_audit_dir` will flag any truncated trailing line.
     pub fn append(
         &self,
         session_id: &str,
@@ -223,6 +267,7 @@ impl AuditLog {
             message: "audit log mutex poisoned".to_string(),
         })?;
 
+        let redacted_session_id = redact_secrets(session_id);
         let redacted_event = redact_event(event);
         let timestamp_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -234,14 +279,22 @@ impl AuditLog {
         }
 
         let seq = guard.next_seq;
+        let next_seq = seq.checked_add(1).ok_or_else(|| AuditError::Codec {
+            message: "audit sequence counter overflow".to_string(),
+        })?;
         let prev_hash = guard.prev_hash.clone();
-        let hash =
-            compute_record_hash(&prev_hash, seq, timestamp_secs, session_id, &redacted_event)?;
+        let hash = compute_record_hash(
+            &prev_hash,
+            seq,
+            timestamp_secs,
+            &redacted_session_id,
+            &redacted_event,
+        )?;
 
         let record = AuditRecord {
             seq,
             timestamp_secs,
-            session_id: session_id.to_string(),
+            session_id: redacted_session_id,
             prev_hash,
             event: redacted_event,
             hash: hash.clone(),
@@ -260,10 +313,10 @@ impl AuditLog {
                 source: e,
             })?;
 
-        guard.current_bytes += line.len() as u64;
+        guard.current_bytes = guard.current_bytes.saturating_add(line.len() as u64);
         guard.prev_hash = hash;
-        guard.next_seq += 1;
-        guard.writes_since_fsync += 1;
+        guard.next_seq = next_seq;
+        guard.writes_since_fsync = guard.writes_since_fsync.saturating_add(1);
 
         if guard.writes_since_fsync >= FSYNC_EVERY_N {
             guard.file.sync_data().map_err(|e| AuditError::Io {
@@ -309,28 +362,44 @@ pub fn read_audit_records(
     let files = collect_audit_files(dir)?;
     let mut out = Vec::new();
     for path in files {
-        let f = File::open(&path).map_err(|e| AuditError::Io {
-            path: path.clone(),
-            source: e,
-        })?;
-        let reader = BufReader::new(f);
-        for line in reader.lines() {
-            let line = line.map_err(|e| AuditError::Io {
-                path: path.clone(),
-                source: e,
+        let f = open_read_regular(&path)?;
+        let mut reader = BufReader::new(f);
+        let mut line_no = 0usize;
+        let mut buf = Vec::new();
+        while read_line_bounded(&mut reader, &mut buf, MAX_AUDIT_LINE_BYTES, &path)? {
+            let line = std::str::from_utf8(&buf).map_err(|e| AuditError::Codec {
+                message: format!(
+                    "invalid UTF-8 in '{}' line {}: {e}",
+                    path.display(),
+                    line_no + 1
+                ),
             })?;
-            if line.trim().is_empty() {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.trim().is_empty() {
+                line_no = line_no.saturating_add(1);
                 continue;
             }
-            if serde_json::from_str::<AuditHeader>(&line).is_ok_and(|h| h.header) {
+            if let Ok(hdr) = serde_json::from_str::<AuditHeader>(trimmed) {
+                if line_no != 0 || !hdr.header {
+                    return Err(AuditError::Codec {
+                        message: format!(
+                            "unexpected audit header in '{}' line {}",
+                            path.display(),
+                            line_no + 1
+                        ),
+                    });
+                }
+                line_no = line_no.saturating_add(1);
                 continue;
             }
-            let rec: AuditRecord = serde_json::from_str(&line).map_err(|e| AuditError::Codec {
-                message: format!("corrupt record in '{}': {e}", path.display()),
-            })?;
+            let rec: AuditRecord =
+                serde_json::from_str(trimmed).map_err(|e| AuditError::Codec {
+                    message: format!("corrupt record in '{}': {e}", path.display()),
+                })?;
             if since_unix_secs.is_none_or(|s| rec.timestamp_secs >= s) {
                 out.push(rec);
             }
+            line_no = line_no.saturating_add(1);
         }
     }
     Ok(out)
@@ -339,7 +408,40 @@ pub fn read_audit_records(
 /// Verify hash-chain integrity across all audit files in `dir`.
 pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
     let files = collect_audit_files(dir)?;
+    let anchor_path = dir.join("audit.anchor.json");
+    let has_anchor = match fs::symlink_metadata(&anchor_path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Ok(AuditVerifyReport {
+                    records_verified: 0,
+                    files_checked: files.len(),
+                    valid: false,
+                    error: Some(format!(
+                        "audit anchor '{}' is not a regular file",
+                        anchor_path.display()
+                    )),
+                });
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(AuditError::Io {
+                path: anchor_path,
+                source: e,
+            });
+        }
+    };
+
     if files.is_empty() {
+        if has_anchor {
+            return Ok(AuditVerifyReport {
+                records_verified: 0,
+                files_checked: 0,
+                valid: false,
+                error: Some("audit anchor exists but all audit log files are missing".to_string()),
+            });
+        }
         return Ok(AuditVerifyReport {
             records_verified: 0,
             files_checked: 0,
@@ -348,41 +450,97 @@ pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
         });
     }
 
-    let anchor_path = dir.join("audit.anchor.json");
-    let (mut expected_prev, mut expected_seq) = if anchor_path.exists() {
-        let raw_anchor = fs::read_to_string(&anchor_path).map_err(|e| AuditError::Io {
-            path: anchor_path.clone(),
-            source: e,
-        })?;
-        let anchor: AuditAnchor =
-            serde_json::from_str(&raw_anchor).map_err(|e| AuditError::Codec {
-                message: format!("corrupt audit anchor '{}': {e}", anchor_path.display()),
-            })?;
-        (anchor.carry_hash, anchor.next_seq)
+    let (mut expected_prev, mut expected_seq) = if has_anchor {
+        match read_anchor(&anchor_path) {
+            Ok(anchor) => (anchor.carry_hash, anchor.next_seq),
+            Err(e) => {
+                return Ok(AuditVerifyReport {
+                    records_verified: 0,
+                    files_checked: files.len(),
+                    valid: false,
+                    error: Some(e.to_string()),
+                });
+            }
+        }
     } else {
         (GENESIS_HASH.to_string(), 0u64)
     };
     let mut records_verified = 0u64;
 
     for path in &files {
-        let raw = fs::read_to_string(path).map_err(|e| AuditError::Io {
-            path: path.clone(),
-            source: e,
-        })?;
-        if !raw.is_empty() && !raw.ends_with('\n') {
-            return Ok(AuditVerifyReport {
-                records_verified,
-                files_checked: files.len(),
-                valid: false,
-                error: Some(format!("truncated trailing line in '{}'", path.display())),
-            });
-        }
+        let f = match open_read_regular(path) {
+            Ok(file) => file,
+            Err(e) => {
+                return Ok(AuditVerifyReport {
+                    records_verified,
+                    files_checked: files.len(),
+                    valid: false,
+                    error: Some(e.to_string()),
+                });
+            }
+        };
+        let mut reader = BufReader::new(f);
+        let mut buf = Vec::new();
+        let mut line_no = 0usize;
 
-        for (line_no, line) in raw.lines().enumerate() {
-            if line.trim().is_empty() {
+        loop {
+            let has_line =
+                match read_line_bounded(&mut reader, &mut buf, MAX_AUDIT_LINE_BYTES, path) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Ok(AuditVerifyReport {
+                            records_verified,
+                            files_checked: files.len(),
+                            valid: false,
+                            error: Some(e.to_string()),
+                        });
+                    }
+                };
+            if !has_line {
+                break;
+            }
+            if !buf.ends_with(b"\n") {
+                return Ok(AuditVerifyReport {
+                    records_verified,
+                    files_checked: files.len(),
+                    valid: false,
+                    error: Some(format!("truncated trailing line in '{}'", path.display())),
+                });
+            }
+            let line = match std::str::from_utf8(&buf) {
+                Ok(s) => s,
+                Err(e) => {
+                    return Ok(AuditVerifyReport {
+                        records_verified,
+                        files_checked: files.len(),
+                        valid: false,
+                        error: Some(format!(
+                            "invalid UTF-8 in '{}' line {}: {e}",
+                            path.display(),
+                            line_no + 1
+                        )),
+                    });
+                }
+            };
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.trim().is_empty() {
+                line_no = line_no.saturating_add(1);
                 continue;
             }
-            if let Ok(hdr) = serde_json::from_str::<AuditHeader>(line) {
+
+            if let Ok(hdr) = serde_json::from_str::<AuditHeader>(trimmed) {
+                if line_no != 0 {
+                    return Ok(AuditVerifyReport {
+                        records_verified,
+                        files_checked: files.len(),
+                        valid: false,
+                        error: Some(format!(
+                            "unexpected mid-file audit header in '{}' line {}",
+                            path.display(),
+                            line_no + 1
+                        )),
+                    });
+                }
                 if !hdr.header {
                     return Ok(AuditVerifyReport {
                         records_verified,
@@ -407,10 +565,11 @@ pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
                         )),
                     });
                 }
+                line_no = line_no.saturating_add(1);
                 continue;
             }
 
-            let rec: AuditRecord = match serde_json::from_str(line) {
+            let rec: AuditRecord = match serde_json::from_str(trimmed) {
                 Ok(r) => r,
                 Err(e) => {
                     return Ok(AuditVerifyReport {
@@ -459,9 +618,18 @@ pub fn verify_audit_dir(dir: &Path) -> Result<AuditVerifyReport, AuditError> {
                 });
             }
 
+            let Some(next_expected) = expected_seq.checked_add(1) else {
+                return Ok(AuditVerifyReport {
+                    records_verified,
+                    files_checked: files.len(),
+                    valid: false,
+                    error: Some("sequence number overflow in audit log".to_string()),
+                });
+            };
             expected_prev = rec.hash;
-            expected_seq += 1;
-            records_verified += 1;
+            expected_seq = next_expected;
+            records_verified = records_verified.saturating_add(1);
+            line_no = line_no.saturating_add(1);
         }
     }
 
@@ -479,48 +647,43 @@ fn rotate_active_file(state: &mut AuditState) -> Result<(), AuditError> {
         source: e,
     })?;
 
-    // Find next rotation index (width-6 prevents lexicographical misordering past 9999).
-    let mut idx = 1u64;
-    loop {
-        let candidate = state.dir.join(format!("audit.{idx:06}.jsonl"));
-        if !candidate.exists() {
-            fs::rename(&state.active_path, &candidate).map_err(|e| AuditError::Io {
-                path: state.active_path.clone(),
-                source: e,
-            })?;
-            break;
-        }
-        idx += 1;
-    }
+    // Strictly monotonic rotation index: always `max_existing + 1`, never scanning
+    // from 1 for gaps (which caused wrap-around past `MAX_ROTATED_AUDIT_FILES`).
+    let existing = collect_rotated_indexed(&state.dir)?;
+    let next_idx = existing
+        .last()
+        .map(|(idx, _)| idx)
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| AuditError::Codec {
+            message: "audit rotation index overflow".to_string(),
+        })?;
+    let candidate = state.dir.join(format!("audit.{next_idx:06}.jsonl"));
+    fs::rename(&state.active_path, &candidate).map_err(|e| AuditError::Io {
+        path: state.active_path.clone(),
+        source: e,
+    })?;
 
     // Cap total retained rotated files so audit logs cannot grow unboundedly on disk.
-    // When pruning the oldest rotated file, advance `audit.anchor.json` from the next
-    // retained file's carry header (or its tail) so legitimate pruning stays verifiable.
-    let mut rotated = collect_rotated_only(&state.dir)?;
+    // Abort pruning if reading the oldest file fails so we never delete a corrupt
+    // file without first advancing `audit.anchor.json`.
+    let mut rotated = collect_rotated_indexed(&state.dir)?;
     while rotated.len() > MAX_ROTATED_AUDIT_FILES {
-        let oldest = rotated.remove(0);
-        if let Ok((carry_hash, next_seq, _)) = read_tail_state(&oldest) {
-            let anchor = AuditAnchor {
-                carry_hash,
-                next_seq,
-            };
-            if let Ok(json) = serde_json::to_string(&anchor) {
-                let anchor_path = state.dir.join("audit.anchor.json");
-                let _ = fs::write(&anchor_path, json);
-                restrict_file_mode_0600(&anchor_path);
-            }
-        }
-        let _ = fs::remove_file(oldest);
-    }
-
-    let mut new_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&state.active_path)
-        .map_err(|e| AuditError::Io {
-            path: state.active_path.clone(),
+        let (_, oldest) = rotated.remove(0);
+        let (carry_hash, next_seq, _) = read_tail_state(&oldest)?;
+        let anchor = AuditAnchor {
+            carry_hash,
+            next_seq,
+        };
+        write_anchor_atomic(&state.dir.join("audit.anchor.json"), &anchor)?;
+        fs::remove_file(&oldest).map_err(|e| AuditError::Io {
+            path: oldest,
             source: e,
         })?;
+    }
+
+    let mut new_file = open_append_private_regular(&state.active_path)?;
     restrict_file_mode_0600(&state.active_path);
 
     let header = AuditHeader {
@@ -538,51 +701,259 @@ fn rotate_active_file(state: &mut AuditState) -> Result<(), AuditError> {
             path: state.active_path.clone(),
             source: e,
         })?;
+    new_file.sync_all().map_err(|e| AuditError::Io {
+        path: state.active_path.clone(),
+        source: e,
+    })?;
 
     state.file = new_file;
     state.current_bytes = hline.len() as u64;
+    state.writes_since_fsync = 0;
     Ok(())
 }
 
 fn read_tail_state(path: &Path) -> Result<(String, u64, u64), AuditError> {
-    let meta = fs::metadata(path).map_err(|e| AuditError::Io {
+    let meta = fs::symlink_metadata(path).map_err(|e| AuditError::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let f = File::open(path).map_err(|e| AuditError::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    let reader = BufReader::new(f);
+    if !meta.file_type().is_file() {
+        return Err(AuditError::Codec {
+            message: format!("audit file '{}' is not a regular file", path.display()),
+        });
+    }
+    let f = open_read_regular(path)?;
+    let mut reader = BufReader::new(f);
     let mut prev_hash = GENESIS_HASH.to_string();
     let mut next_seq = 0u64;
+    let mut buf = Vec::new();
+    let mut line_no = 0usize;
 
-    for line in reader.lines() {
-        let line = line.map_err(|e| AuditError::Io {
-            path: path.to_path_buf(),
-            source: e,
+    while read_line_bounded(&mut reader, &mut buf, MAX_AUDIT_LINE_BYTES, path)? {
+        let line = std::str::from_utf8(&buf).map_err(|e| AuditError::Codec {
+            message: format!(
+                "invalid UTF-8 in '{}' line {}: {e}",
+                path.display(),
+                line_no + 1
+            ),
         })?;
-        if line.trim().is_empty() {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.trim().is_empty() {
+            line_no = line_no.saturating_add(1);
             continue;
         }
-        if let Ok(hdr) = serde_json::from_str::<AuditHeader>(&line) {
-            if hdr.header {
-                prev_hash = hdr.carry_hash;
-                next_seq = hdr.next_seq;
+        if let Ok(hdr) = serde_json::from_str::<AuditHeader>(trimmed) {
+            if line_no != 0 || !hdr.header {
+                return Err(AuditError::Codec {
+                    message: format!(
+                        "invalid audit header in '{}' line {}",
+                        path.display(),
+                        line_no + 1
+                    ),
+                });
             }
+            prev_hash = hdr.carry_hash;
+            next_seq = hdr.next_seq;
+            line_no = line_no.saturating_add(1);
             continue;
         }
-        let rec: AuditRecord = serde_json::from_str(&line).map_err(|e| AuditError::Codec {
+        let rec: AuditRecord = serde_json::from_str(trimmed).map_err(|e| AuditError::Codec {
             message: format!("corrupt audit record in '{}': {e}", path.display()),
         })?;
         prev_hash = rec.hash;
-        next_seq = rec.seq + 1;
+        next_seq = rec.seq.checked_add(1).ok_or_else(|| AuditError::Codec {
+            message: format!("audit sequence overflow in '{}'", path.display()),
+        })?;
+        line_no = line_no.saturating_add(1);
     }
 
     Ok((prev_hash, next_seq, meta.len()))
 }
 
-fn collect_rotated_only(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+    path: &Path,
+) -> Result<bool, AuditError> {
+    buf.clear();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let n = reader
+        .take(limit)
+        .read_until(b'\n', buf)
+        .map_err(|e| AuditError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+    if n == 0 {
+        return Ok(false);
+    }
+    if buf.len() > max_bytes {
+        return Err(AuditError::Codec {
+            message: format!(
+                "audit line in '{}' exceeds maximum length ({max_bytes} bytes)",
+                path.display()
+            ),
+        });
+    }
+    Ok(true)
+}
+
+fn read_anchor(anchor_path: &Path) -> Result<AuditAnchor, AuditError> {
+    let f = open_read_regular(anchor_path)?;
+    let mut raw = Vec::new();
+    f.take(MAX_ANCHOR_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| AuditError::Io {
+            path: anchor_path.to_path_buf(),
+            source: e,
+        })?;
+    if raw.len() as u64 > MAX_ANCHOR_BYTES {
+        return Err(AuditError::Codec {
+            message: format!("audit anchor '{}' exceeds max size", anchor_path.display()),
+        });
+    }
+    serde_json::from_slice(&raw).map_err(|e| AuditError::Codec {
+        message: format!("corrupt audit anchor '{}': {e}", anchor_path.display()),
+    })
+}
+
+fn write_anchor_atomic(anchor_path: &Path, anchor: &AuditAnchor) -> Result<(), AuditError> {
+    let parent = anchor_path.parent().ok_or_else(|| AuditError::Codec {
+        message: "anchor path has no parent directory".to_string(),
+    })?;
+    let json = serde_json::to_vec(anchor).map_err(|e| AuditError::Codec {
+        message: e.to_string(),
+    })?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".audit.anchor.json.tmp-{}-{seq}",
+        std::process::id()
+    ));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut tmp = opts.open(&tmp_path).map_err(|e| AuditError::Io {
+        path: tmp_path.clone(),
+        source: e,
+    })?;
+    if let Err(e) = tmp.write_all(&json).and_then(|()| tmp.sync_all()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AuditError::Io {
+            path: tmp_path,
+            source: e,
+        });
+    }
+    drop(tmp);
+    restrict_file_mode_0600(&tmp_path);
+    if let Err(e) = fs::rename(&tmp_path, anchor_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AuditError::Io {
+            path: anchor_path.to_path_buf(),
+            source: e,
+        });
+    }
+    restrict_file_mode_0600(anchor_path);
+    Ok(())
+}
+
+fn open_read_regular(path: &Path) -> Result<File, AuditError> {
+    let pre = fs::symlink_metadata(path).map_err(|e| AuditError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    if !pre.file_type().is_file() {
+        return Err(AuditError::Codec {
+            message: format!("refusing non-regular audit file '{}'", path.display()),
+        });
+    }
+    let f = File::open(path).map_err(|e| AuditError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let post = f.metadata().map_err(|e| AuditError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        if !post.file_type().is_file() || (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(AuditError::Codec {
+                message: format!(
+                    "audit file '{}' changed identity during open",
+                    path.display()
+                ),
+            });
+        }
+    }
+    Ok(f)
+}
+
+fn open_append_private_regular(path: &Path) -> Result<File, AuditError> {
+    let pre = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(AuditError::Codec {
+                    message: format!("refusing non-regular audit file '{}'", path.display()),
+                });
+            }
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(AuditError::Io {
+                path: path.to_path_buf(),
+                source: e,
+            });
+        }
+    };
+
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts.open(path).map_err(|e| AuditError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let post = f.metadata().map_err(|e| AuditError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        if !post.file_type().is_file() {
+            return Err(AuditError::Codec {
+                message: format!("audit file '{}' is not a regular file", path.display()),
+            });
+        }
+        if let Some(pre_meta) = pre {
+            if (pre_meta.dev(), pre_meta.ino()) != (post.dev(), post.ino()) {
+                return Err(AuditError::Codec {
+                    message: format!(
+                        "audit file '{}' changed identity during open",
+                        path.display()
+                    ),
+                });
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pre;
+    Ok(f)
+}
+
+fn collect_rotated_indexed(dir: &Path) -> Result<Vec<(u64, PathBuf)>, AuditError> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -595,22 +966,35 @@ fn collect_rotated_only(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
             path: dir.to_path_buf(),
             source: e,
         })?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("audit.") && name.ends_with(".jsonl") && name != "audit.jsonl" {
-            rotated.push(entry.path());
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(digits) = name_str
+            .strip_prefix("audit.")
+            .and_then(|s| s.strip_suffix(".jsonl"))
+        {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(idx) = digits.parse::<u64>() {
+                    rotated.push((idx, entry.path()));
+                }
+            }
         }
     }
-    rotated.sort();
+    rotated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     Ok(rotated)
 }
 
 fn collect_audit_files(dir: &Path) -> Result<Vec<PathBuf>, AuditError> {
-    let mut rotated = collect_rotated_only(dir)?;
+    let mut files: Vec<PathBuf> = collect_rotated_indexed(dir)?
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
     let active = dir.join("audit.jsonl");
-    if active.exists() {
-        rotated.push(active);
+    if fs::symlink_metadata(&active).is_ok() {
+        files.push(active);
     }
-    Ok(rotated)
+    Ok(files)
 }
 
 fn restrict_file_mode_0600(path: &Path) {
@@ -645,10 +1029,11 @@ fn compute_record_hash(
     hasher.update(prev_hash.as_bytes());
     hasher.update(canonical.as_bytes());
     let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for b in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
     }
     Ok(out)
 }
@@ -656,7 +1041,7 @@ fn compute_record_hash(
 fn redact_event(event: AuditEventKind) -> AuditEventKind {
     match event {
         AuditEventKind::ToolRequest { tool, args_summary } => AuditEventKind::ToolRequest {
-            tool,
+            tool: redact_secrets(&tool),
             args_summary: redact_secrets(&args_summary),
         },
         AuditEventKind::ToolDecision {
@@ -664,17 +1049,17 @@ fn redact_event(event: AuditEventKind) -> AuditEventKind {
             decision,
             reason,
         } => AuditEventKind::ToolDecision {
-            tool,
-            decision,
+            tool: redact_secrets(&tool),
+            decision: redact_secrets(&decision),
             reason: redact_secrets(&reason),
         },
         AuditEventKind::ToolResult { tool, ok, summary } => AuditEventKind::ToolResult {
-            tool,
+            tool: redact_secrets(&tool),
             ok,
             summary: redact_secrets(&summary),
         },
         AuditEventKind::Approval { who, what, rule } => AuditEventKind::Approval {
-            who,
+            who: redact_secrets(&who),
             what: redact_secrets(&what),
             rule: redact_secrets(&rule),
         },
@@ -707,7 +1092,7 @@ mod tests {
 
         for i in 0..10 {
             log.append(
-                "sess-1",
+                "sess-1 sk-secret1234567890abcdef",
                 AuditEventKind::ToolRequest {
                     tool: "shell".to_string(),
                     args_summary: format!("step {i} sk-secret1234567890abcdef"),
@@ -725,6 +1110,8 @@ mod tests {
         let records = read_audit_records(dir.path(), None).expect("read");
         assert_eq!(records.len(), 10);
         for r in &records {
+            assert!(!r.session_id.contains("sk-secret"));
+            assert!(r.session_id.contains("[REDACTED]"));
             if let AuditEventKind::ToolRequest { args_summary, .. } = &r.event {
                 assert!(!args_summary.contains("sk-secret"));
                 assert!(args_summary.contains("[REDACTED]"));
@@ -733,7 +1120,107 @@ mod tests {
     }
 
     #[test]
-    fn detects_bit_flip_deleted_line_and_truncation() {
+    fn rotates_past_cap_20_files_without_wrapping_index() {
+        let dir = TempDir::new().expect("tempdir");
+        let log = AuditLog::open_with_max_bytes(dir.path(), 512).expect("open");
+
+        for i in 0..60 {
+            log.append(
+                "sess-rot",
+                AuditEventKind::ConfigChange {
+                    detail: format!("entry-{i}-{}", "x".repeat(200)),
+                },
+            )
+            .expect("append");
+        }
+        log.sync().expect("sync");
+        drop(log);
+
+        let rotated = collect_rotated_indexed(dir.path()).expect("rotated");
+        assert!(
+            rotated.len() <= MAX_ROTATED_AUDIT_FILES,
+            "rotated count {} exceeded cap",
+            rotated.len()
+        );
+        let max_idx = rotated.last().map(|(i, _)| *i).unwrap_or(0);
+        assert!(
+            max_idx > MAX_ROTATED_AUDIT_FILES as u64,
+            "expected rotation index > {MAX_ROTATED_AUDIT_FILES}, got {max_idx}"
+        );
+        assert!(dir.path().join("audit.anchor.json").exists());
+
+        let report = verify_audit_dir(dir.path()).expect("verify");
+        assert!(report.valid, "expected valid pruned chain: {report:?}");
+    }
+
+    #[test]
+    fn resumes_from_anchor_or_rotated_when_active_file_is_missing() {
+        let dir = TempDir::new().expect("tempdir");
+        let log = AuditLog::open_with_max_bytes(dir.path(), 512).expect("open");
+        for i in 0..10 {
+            log.append(
+                "sess-resume",
+                AuditEventKind::ConfigChange {
+                    detail: format!("msg-{i}-{}", "y".repeat(200)),
+                },
+            )
+            .expect("append");
+        }
+        log.sync().expect("sync");
+        drop(log);
+
+        // Remove active file while rotated files remain; reopening must resume from
+        // the latest rotated archive (not reset to seq 0 / GENESIS_HASH).
+        let rotated = collect_rotated_indexed(dir.path()).expect("rotated");
+        let latest_rotated = &rotated.last().expect("at least one rotated file").1;
+        let (expected_prev, expected_seq, _) = read_tail_state(latest_rotated).expect("tail");
+        assert!(expected_seq > 0);
+
+        fs::remove_file(dir.path().join("audit.jsonl")).expect("rm active");
+        let log2 = AuditLog::open_with_max_bytes(dir.path(), 512).expect("reopen");
+        let rec = log2
+            .append(
+                "sess-resume",
+                AuditEventKind::ConfigChange {
+                    detail: "after-missing".to_string(),
+                },
+            )
+            .expect("append after reopen");
+        log2.sync().expect("sync");
+        assert_eq!(rec.seq, expected_seq);
+        assert_eq!(rec.prev_hash, expected_prev);
+        let report = verify_audit_dir(dir.path()).expect("verify");
+        assert!(report.valid, "expected valid resumed chain: {report:?}");
+
+        // Also verify resuming solely from `audit.anchor.json` when active & rotated are gone.
+        let anchor_dir = TempDir::new().expect("anchor tempdir");
+        let anchor = AuditAnchor {
+            carry_hash: "a".repeat(64),
+            next_seq: 42,
+        };
+        write_anchor_atomic(&anchor_dir.path().join("audit.anchor.json"), &anchor)
+            .expect("write anchor");
+        let log3 = AuditLog::open(anchor_dir.path()).expect("open with anchor");
+        let rec3 = log3
+            .append(
+                "sess-anchor",
+                AuditEventKind::ConfigChange {
+                    detail: "from-anchor".to_string(),
+                },
+            )
+            .expect("append from anchor");
+        log3.sync().expect("sync");
+        assert_eq!(rec3.seq, 42);
+        assert_eq!(rec3.prev_hash, "a".repeat(64));
+        let report3 = verify_audit_dir(anchor_dir.path()).expect("verify anchor");
+        assert!(
+            report3.valid,
+            "expected valid anchor-resumed chain: {report3:?}"
+        );
+    }
+
+    #[test]
+    fn detects_bit_flip_deleted_line_truncation_midfile_header_and_anchor_issues() {
         let dir = TempDir::new().expect("tempdir");
         let log = AuditLog::open(dir.path()).expect("open");
         for i in 0..4 {
@@ -756,27 +1243,68 @@ mod tests {
         // 1. Flip a byte in record 1.
         let modified = original.replacen("ok 1", "ok X", 1);
         fs::write(&active, &modified).expect("write");
-        let r1 = verify_audit_dir(dir.path()).expect("verify");
-        assert!(!r1.valid);
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
 
         // 2. Delete a middle line.
         let lines: Vec<&str> = original.lines().collect();
         let deleted = format!("{}\n{}\n{}\n", lines[0], lines[2], lines[3]);
         fs::write(&active, &deleted).expect("write");
-        let r2 = verify_audit_dir(dir.path()).expect("verify");
-        assert!(!r2.valid);
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
 
         // 3. Truncate trailing newline/partial line.
         let truncated = &original[..original.len() - 5];
         fs::write(&active, truncated).expect("write");
-        let r3 = verify_audit_dir(dir.path()).expect("verify");
-        assert!(!r3.valid);
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
 
-        // 4. Inject fake `header: false` line -> must fail verification.
-        let injected =
+        // 4. Inject fake `header: false` line.
+        let injected_false =
             format!("{original}{{\"header\":false,\"carry_hash\":\"x\",\"next_seq\":0}}\n");
-        fs::write(&active, injected).expect("write");
-        let r4 = verify_audit_dir(dir.path()).expect("verify");
-        assert!(!r4.valid);
+        fs::write(&active, injected_false).expect("write");
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
+
+        // 5. Inject mid-file `header: true` line.
+        let injected_mid = format!(
+            "{original}{{\"header\":true,\"carry_hash\":\"{GENESIS_HASH}\",\"next_seq\":0}}\n"
+        );
+        fs::write(&active, injected_mid).expect("write");
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
+
+        // 6. Corrupt anchor with valid active file -> valid: false.
+        fs::write(&active, &original).expect("restore");
+        let anchor_path = dir.path().join("audit.anchor.json");
+        fs::write(&anchor_path, "{corrupt json").expect("corrupt anchor");
+        assert!(!verify_audit_dir(dir.path()).expect("verify").valid);
+
+        // 7. Missing all audit files with existing anchor -> valid: false.
+        fs::remove_file(&active).expect("rm active");
+        let report_missing = verify_audit_dir(dir.path()).expect("verify missing");
+        assert!(!report_missing.valid);
+    }
+
+    #[test]
+    fn read_audit_records_filters_by_since_unix_secs() {
+        let dir = TempDir::new().expect("tempdir");
+        let log = AuditLog::open(dir.path()).expect("open");
+        let r = log
+            .append(
+                "sess-ts",
+                AuditEventKind::Approval {
+                    who: "user sk-secret1234567890abcdef".to_string(),
+                    what: "cmd".to_string(),
+                    rule: "allow".to_string(),
+                },
+            )
+            .expect("append");
+        log.sync().expect("sync");
+        assert!(matches!(
+            r.event,
+            AuditEventKind::Approval { ref who, .. } if who.contains("[REDACTED]")
+        ));
+
+        let all = read_audit_records(dir.path(), Some(r.timestamp_secs)).expect("read all");
+        assert_eq!(all.len(), 1);
+        let future = read_audit_records(dir.path(), Some(r.timestamp_secs.saturating_add(10)))
+            .expect("none");
+        assert!(future.is_empty());
     }
 }

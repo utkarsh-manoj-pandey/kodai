@@ -4,7 +4,7 @@
 
 **Current milestone:** M06 (ready to start; M05 DONE with gaps)
 **Build mode:** AUTONOMOUS-BUILD (default; human may change)
-**Last updated:** 2026-12-30
+**Last updated:** 2026-12-31
 
 ## Status legend
 `TODO` · `IN PROGRESS` · `DONE` · `DONE (with gaps)` · `NEEDS HUMAN TEST` · `BLOCKED` · `DEFERRED`
@@ -12,12 +12,12 @@
 ## Milestones
 | ID | Title | Status | Date | Notes / gaps |
 |---|---|---|---|---|
-| M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo deny` pending GitHub push |
-| M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
-| M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse 300+/10k fuzz-smoke/audit/process-tree) passes; Windows Job Objects/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
-| M03 | Local inference (managed engine) | DONE (with gaps) | 2026-12-13 | Fake-engine supervisor/provider, manifest/zip-slip/resume, `llama-server --help` flag check, GGUF parser, SQLite registry, memory math, grammar tool calling, and `doctor --gpu` pass; real GGUF pull/run, Vulkan/Metal GPU, Windows/macOS orphan tests, and `engines.json` release checksum pinning in `docs/MANUAL_TESTS.md` |
-| M04 | Small-model quality | DONE (with gaps) | 2026-12-22 | `kodai-index` (SQLite WAL/mmap/FTS5, BLAKE3 incremental, `notify` watcher, 5 lazy feature-gated grammars), `kodai-edit` (K4 compiler + proptest), `kodai-context` (deterministic `RepoMap`, `ContextBudget`, compaction, smart truncation), `kodai-verify` (K17 tiers 1–5 + `rules/toolchains.toml`), `kodai-tools` (`read_symbol`/`read_range`/`search_symbols`/`find_references`/`structural_edit`), `kodai-core` (K3 dial v1, prompt families, sanitation, planner), `evals/kodaibench-mini/` T01–T10 + mock runner pass; real 7B baseline & 50k-file scale test in `docs/MANUAL_TESTS.md` |
-| M05 | RAM Governor + Hibernate + memory CI | DONE (with gaps) | 2026-12-22 | `kodai-governor` (K1 state machine, hysteresis, auto-budget, bounded ring buffer, action executors), `kodai-engine::kv_cache` (K9 disk-capped LRU store, `/slots` save/restore client, `IdleUnloader`), `PromptBuilder` prefix discipline, `GovernorProbe`, `kodai eval mem` 20k-file gate (idle 6.65 MiB / peak 26.02 MiB / bin 11.82 MiB / 2.54s index), CI `memory` + `cargo tree` job; real 6k-token prefill benchmark in `docs/MANUAL_TESTS.md` |
+| M00 | Workspace, config, logging, CI | DONE (with gaps) | 2026-11-29 | Linux build/fmt/clippy/tests pass; multi-OS CI & `cargo-deny` wired on GitHub (`rust-version = "1.91"`) |
+| M01 | Provider layer + minimal agent loop | DONE (with gaps) | 2026-11-29 | Mock/local HTTP tests pass; redirects disabled, HTTPS/cap/EOF/cancel hardened; live Ollama/Cloud API test in `docs/MANUAL_TESTS.md` |
+| M02 | Safety core v1 | DONE (with gaps) | 2026-11-29 | Linux suite (paths/permissions/cmdparse distinct adversarial cases/audit rotation #18+/process-tree) passes; Windows Job Objects (`CREATE_SUSPENDED`)/junctions & 60s `cargo-fuzz` in `docs/MANUAL_TESTS.md` |
+| M03 | Local inference (managed engine) | DONE (with gaps) | 2026-12-13 | Fake-engine supervisor/provider, manifest/archive validators, private `0o600` key dir, bounded probes, GGUF 64 MiB/1M-array parser, SQLite registry v2, topology-aware memory math, grammar tool calling, and `doctor --gpu` pass; real GGUF pull/run, Vulkan/Metal GPU, Windows/macOS orphan tests, and `engines.json` release checksum pinning in `docs/MANUAL_TESTS.md` |
+| M04 | Small-model quality | DONE (with gaps) | 2026-12-22 | `kodai-index` (SQLite WAL/mmap/rowid-FTS5, BLAKE3 incremental, `ProtectedPaths`/`.gitignore` watcher, 5 lazy feature-gated grammars), `kodai-edit` (scoped K4 compiler + 1,024-error multiset checks), `kodai-context` (deterministic `RepoMap`, `ContextBudget`, compaction, smart truncation), `kodai-verify` (K17 tiers 1–5, head+tail capture, env scrubbing, `--` separators + `rules/toolchains.toml`), `kodai-tools` (bounded & unified on `Workspace`), `kodai-core` (K3 dial v1, prompt families, sanitation, planner), `evals/kodaibench-mini/` T01–T10 + mock runner pass; real 7B baseline & 50k-file scale test in `docs/MANUAL_TESTS.md` |
+| M05 | RAM Governor + Hibernate + memory CI | DONE (with gaps) | 2026-12-22 | `kodai-governor` (K1 state machine, hysteresis, `Wake`, auto-budget, bounded ring buffer, action executors), `kodai-engine::kv_cache` (K9 fail-closed LRU store + startup `enforce_budget()`, `/slots` save/restore client, `IdleUnloader`), `PromptBuilder` prefix discipline, `GovernorProbe`, `kodai eval mem` 20k-file gate (idle 6.65 MiB / peak 26.02 MiB / bin 11.82 MiB / 2.54s index), CI `memory` + `cargo tree` job; automatic per-turn KV save/restore + engine relaunch/idle-unload daemon + real 6k-token prefill benchmark remain pending |
 | M06 | OS sandbox | TODO | | |
 | M07 | UX / TUI / Blast-Radius / X-ray | TODO | | |
 | M08 | Shadow Workspace + Run Contract | TODO | | |
@@ -30,7 +30,7 @@
 ## Originals tracker
 | ID | Name | Target milestone | Status |
 |---|---|---|---|
-| K1 | RAM Governor | M05 | DONE |
+| K1 | RAM Governor | M05 | IN PROGRESS |
 | K2 | Model Exam | M10 | TODO |
 | K3 | Scaffold Dial | M04 / M10 | IN PROGRESS |
 | K4 | Structural Edit Compiler | M04 | DONE |
@@ -38,7 +38,7 @@
 | K6 | Escalation Briefs | M09 | TODO |
 | K7 | Shadow Workspace | M08 | TODO |
 | K8 | Flight Recorder | M12 | TODO |
-| K9 | Hibernate (KV snapshots, idle unload) | M05 | DONE |
+| K9 | Hibernate (KV snapshots, idle unload) | M05 | IN PROGRESS |
 | K10 | Universal GPU Mesh | M03 / M10 | IN PROGRESS |
 | K11 | Blast-Radius Preview | M07 / M08 | TODO |
 | K12 | Lesson Ledger | M11 | TODO |
@@ -49,6 +49,7 @@
 | K17 | Tiered verification | M04 | DONE |
 | K18 | Token X-ray | M07 | TODO |
 | K19 | `kodai doctor` | M00+ | IN PROGRESS |
+| K20 | Reserved slot for community Originals | — | DEFERRED |
 | K21 | Resource Arbiter | M13 | TODO |
 | K22 | Trust Ladder | M13 | TODO |
 | K23 | Scope Guard | M08 / M13 | TODO |
@@ -101,8 +102,8 @@
 - **Risks:** Cross-platform CI not yet run on GitHub Actions until pushed; Windows `\\?\` canonicalization mitigated via `dunce`.
 
 ## Known gaps / tech debt
-- **Pre-M06 hardening completed (2026-12-30):** Fixed `kodai undo` gitignored-file preservation, unified `kodai-tools` on `kodai_safety::Workspace`, added `verify` tool, hardened `cmdparse`/`redact`/audit/session/installer/hardware/provider/models/index/edit/governor, wired M02/M04/M05 into `AgentLoop` & `kodai-cli`, switched sidecar auth to `--api-key-file`, added continuous 100 ms RSS sampler thread, and refreshed `README.md`/`AGENTS.md`/`CONTRIBUTING.md`/`SECURITY.md`/`CHECKER.md`.
-- **Remaining pre-M06/M10 gaps:** `crates/kodai-engine/assets/engines.json` checksums remain `pending-release-pin` until pinned against official `ggml-org/llama.cpp` releases; Windows `CreateProcessW(CREATE_SUSPENDED)` Job Object assignment and OS keychain (`keychain:...`) + native Anthropic/Gemini providers remain scheduled for M06/M09; `kodai eval mem` still runs its 100 ms `sysinfo` sampler in a background thread rather than a separate harness process.
+- **Full-repo audit & remediation completed (2026-12-31, ADR-030):** Fixed non-git undo skipped-file deletion, `EditTool`/`ReadFileTool`/`ReadSymbolTool` >256 KiB truncation, `VerifyTool` arg/path injection, `audit.jsonl` rotation #18 wrap-around, `Plan` mode sensitive-action bypass, `cmdparse` `env`/construct/fork-bomb/wrapper bypasses, `atomic_write` parent-symlink TOCTOU, `kodai-index` symlink/`ProtectedPaths` bypass + `rowid` FTS5 + `RETURNING id`, `kodai-edit` scoped rename + 1,024-error multiset checks, `kodai-engine` manifest/archive/key-file/pipe-deadlock fixes, `gguf.rs` 1M-array limit, `pull.rs` HTTPS/redirect/pre-rename SHA-256 checks, `kodai-providers` redirects/`data_lines`/`err_body`/`Debug`/HTTPS, `config.rs` TOML deep-merge & anti-hijack floor, `rust-version = "1.91"`, `fuzz/Cargo.toml` isolation, CI hardening, scripts, OSS files, and README/docs refresh.
+- **Remaining pre-M06/M09/M10 gaps:** K1 (`GovernorExecutor` engine relaunch + adaptive background sampling) and K9 (automatic per-turn KV snapshot save/restore + `IdleUnloader` daemon lifecycle) remain partial (`IN PROGRESS`); `crates/kodai-engine/assets/engines.json` checksums remain `pending-release-pin` until pinned against official `ggml-org/llama.cpp` releases; Windows `CreateProcessW(CREATE_SUSPENDED)` Job Object assignment, OS keychain (`keychain:...`), `preview_before_send`, and native Anthropic/Gemini providers remain scheduled for M06/M09; `kodai eval mem` runs its 100 ms `sysinfo` sampler inside the same process rather than a separate harness process; Unicode NFC/NFD path normalization requires adding an approved crate (`unicode-normalization`) if desired later; `kodai-engine::installer` pre-validates archives before OS `tar`/`unzip` (pure-Rust `flate2`/`tar`/`zip` crates remain a future option).
 
 ## NEEDS HUMAN TEST list
 - Live Ollama / LM Studio / llama.cpp server run (`M01-LIVE-01`) → `docs/MANUAL_TESTS.md`

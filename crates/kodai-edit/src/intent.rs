@@ -5,7 +5,7 @@ use serde_json::json;
 
 /// Structural or fallback edit intent issued by the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditIntent {
     /// Replace the body block of a symbol (preserving its signature and decorators).
     ReplaceSymbolBody {
@@ -120,40 +120,109 @@ impl EditIntent {
     }
 }
 
-/// JSON Schema for grammar-constrained decoding of [`EditIntent`].
+/// Strict per-operation `oneOf` JSON Schema for grammar-constrained decoding of [`EditIntent`].
 #[must_use]
 pub fn edit_intent_json_schema() -> serde_json::Value {
     json!({
         "type": "object",
-        "required": ["op", "file"],
-        "additionalProperties": false,
-        "properties": {
-            "op": {
-                "type": "string",
-                "enum": [
-                    "replace_symbol_body",
-                    "insert_after_symbol",
-                    "insert_before_symbol",
-                    "delete_symbol",
-                    "add_import",
-                    "rename_symbol",
-                    "replace_lines",
-                    "search_replace",
-                    "create_file"
-                ]
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["op", "file", "symbol", "new_body"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "replace_symbol_body" },
+                    "file": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" },
+                    "new_body": { "type": "string" }
+                }
             },
-            "file": { "type": "string" },
-            "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" },
-            "new_body": { "type": "string" },
-            "code": { "type": "string" },
-            "import": { "type": "string" },
-            "to": { "type": "string" },
-            "from_line": { "type": "integer", "minimum": 1 },
-            "to_line": { "type": "integer", "minimum": 1 },
-            "text": { "type": "string" },
-            "search": { "type": "string" },
-            "replace": { "type": "string" },
-            "content": { "type": "string" }
-        }
+            {
+                "type": "object",
+                "required": ["op", "file", "symbol", "code"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "insert_after_symbol" },
+                    "file": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" },
+                    "code": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "symbol", "code"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "insert_before_symbol" },
+                    "file": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" },
+                    "code": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "symbol"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "delete_symbol" },
+                    "file": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "import"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "add_import" },
+                    "file": { "type": "string" },
+                    "import": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "symbol", "to"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "rename_symbol" },
+                    "file": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Name or Qualified::name of the target symbol" },
+                    "to": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "from_line", "to_line", "text"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "replace_lines" },
+                    "file": { "type": "string" },
+                    "from_line": { "type": "integer", "minimum": 1 },
+                    "to_line": { "type": "integer", "minimum": 1 },
+                    "text": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "search", "replace"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "search_replace" },
+                    "file": { "type": "string" },
+                    "search": { "type": "string" },
+                    "replace": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["op", "file", "content"],
+                "additionalProperties": false,
+                "properties": {
+                    "op": { "type": "string", "const": "create_file" },
+                    "file": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            }
+        ]
     })
 }

@@ -4,10 +4,11 @@
 
 pub mod diagnostics;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kodai_sandbox::spawn_in_process_tree;
@@ -15,15 +16,42 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use diagnostics::{
-    parse_diagnostics, trim_verify_output, Diagnostic, MAX_TRIMMED_VERIFY_BYTES,
+    parse_diagnostics, strip_ansi_escapes, trim_verify_output, Diagnostic, MAX_TRIMMED_VERIFY_BYTES,
 };
 
 /// Embedded default toolchain detection table (`rules/toolchains.toml`).
 pub const DEFAULT_TOOLCHAINS_TOML: &str = include_str!("../../../rules/toolchains.toml");
-/// Maximum raw stdout/stderr bytes captured from a verifier subprocess (256 KiB).
-pub const MAX_VERIFY_RAW_BYTES: usize = 256 * 1024;
+/// Maximum head bytes retained from a verifier subprocess stream (64 KiB).
+const MAX_VERIFY_HEAD_BYTES: usize = 64 * 1024;
+/// Maximum tail bytes retained from a verifier subprocess stream (192 KiB).
+const MAX_VERIFY_TAIL_BYTES: usize = 192 * 1024;
+/// Maximum total raw stdout/stderr bytes captured from a verifier subprocess (256 KiB).
+pub const MAX_VERIFY_RAW_BYTES: usize = MAX_VERIFY_HEAD_BYTES + MAX_VERIFY_TAIL_BYTES;
 /// Default timeout per verification tier.
 pub const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Safe environment variable allowlist forwarded to verifier subprocesses.
+const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOCACHE",
+    "SystemRoot",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
 
 /// Errors returned while loading toolchain configs or executing verifiers.
 #[derive(Debug, Error)]
@@ -47,6 +75,9 @@ pub enum VerifyError {
         /// Timeout in seconds.
         secs: u64,
     },
+    /// Verification was cancelled by caller.
+    #[error("Verification was cancelled.")]
+    Cancelled,
 }
 
 /// Set of workspace-relative files changed in a step.
@@ -81,6 +112,9 @@ pub struct VerifyOutcome {
     pub toolchain: String,
     /// True when exit status was 0.
     pub passed: bool,
+    /// True when the check ran but matched no tests / was effectively skipped.
+    #[serde(default)]
+    pub skipped: bool,
     /// Exit code if terminated normally.
     pub exit_code: Option<i32>,
     /// Elapsed wall time in milliseconds.
@@ -105,11 +139,34 @@ pub struct VerifyReport {
 }
 
 impl VerifyReport {
-    /// Format a compact human/LLM-friendly summary of failures.
+    /// Format a compact human/LLM-friendly summary of outcomes.
     #[must_use]
     pub fn format_for_agent(&self) -> String {
+        if self.outcomes.is_empty() {
+            return "VERIFICATION SKIPPED (0 tier(s) executed; no matching toolchain or checks configured)."
+                .to_string();
+        }
         if self.passed {
-            return format!("VERIFICATION PASSED ({} tier(s)).", self.outcomes.len());
+            let skipped = self.outcomes.iter().filter(|o| o.skipped).count();
+            if skipped == 0 {
+                return format!("VERIFICATION PASSED ({} tier(s)).", self.outcomes.len());
+            }
+            let mut out = format!(
+                "VERIFICATION PASSED ({} tier(s), {skipped} skipped/no-tests):",
+                self.outcomes.len()
+            );
+            for o in self.outcomes.iter().filter(|o| o.skipped) {
+                out.push_str(&format!(
+                    "\n- Tier {} ({}) skipped: {}",
+                    o.tier,
+                    o.toolchain,
+                    o.command.join(" ")
+                ));
+                for d in o.diagnostics.iter().take(3) {
+                    out.push_str(&format!("\n  [{}] {}", d.severity, d.message));
+                }
+            }
+            return out;
         }
         let mut out = String::from("VERIFICATION FAILED:\n");
         for o in &self.outcomes {
@@ -209,21 +266,15 @@ impl ToolchainsTable {
     pub fn detect(&self, workspace: &Path) -> Vec<ToolchainSpec> {
         let mut matched = Vec::new();
         for spec in &self.toolchain {
+            // Require a preconfigured build directory before activating cmake/ctest.
+            if spec.id == "cmake" && !workspace.join("build").is_dir() {
+                continue;
+            }
             let hit = spec.markers.iter().any(|m| {
                 if let Some(ext_pat) = m.strip_prefix("*.") {
-                    std::fs::read_dir(workspace)
-                        .ok()
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .any(|e| {
-                            e.path()
-                                .extension()
-                                .and_then(|s| s.to_str())
-                                .is_some_and(|ex| ex.eq_ignore_ascii_case(ext_pat))
-                        })
+                    dir_contains_extension(workspace, ext_pat, 2)
                 } else {
-                    workspace.join(m).exists()
+                    workspace.join(m).is_file()
                 }
             });
             if hit {
@@ -232,6 +283,38 @@ impl ToolchainsTable {
         }
         matched
     }
+}
+
+fn dir_contains_extension(dir: &Path, ext_pat: &str, remaining_depth: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_file()
+            && path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ex| ex.eq_ignore_ascii_case(ext_pat))
+        {
+            return true;
+        }
+        if ft.is_dir() && remaining_depth > 1 {
+            let name = entry.file_name();
+            if name != ".git"
+                && name != "target"
+                && name != "node_modules"
+                && name != "bin"
+                && dir_contains_extension(&path, ext_pat, remaining_depth - 1)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Execution context for a [`Verifier`].
@@ -298,11 +381,13 @@ pub fn map_related_tests(workspace: &Path, changed_file: &Path) -> Vec<PathBuf> 
 
     candidates
         .into_iter()
-        .filter(|rel| workspace.join(rel).exists())
+        .filter(|rel| workspace.join(rel).is_file())
         .collect()
 }
 
 /// Expand placeholder tokens (`{file}`, `{test_filter}`, `{test_target}`) in argv template.
+///
+/// Rejects leading `-` file/target arguments and strictly validates `{test_filter}` matches `[A-Za-z0-9_]+`.
 #[must_use]
 pub fn instantiate_argv(
     template: &[String],
@@ -313,15 +398,29 @@ pub fn instantiate_argv(
     for part in template {
         if part.contains("{file}") {
             let f = changed_file?;
-            argv.push(part.replace("{file}", &f.to_string_lossy()));
+            let f_str = f.to_string_lossy();
+            if f_str.is_empty() || f_str.starts_with('-') {
+                return None;
+            }
+            argv.push(part.replace("{file}", &f_str));
         } else if part.contains("{test_target}") {
             let t = test_target?;
-            argv.push(part.replace("{test_target}", &t.to_string_lossy()));
+            let t_str = t.to_string_lossy();
+            if t_str.is_empty() || t_str.starts_with('-') {
+                return None;
+            }
+            argv.push(part.replace("{test_target}", &t_str));
         } else if part.contains("{test_filter}") {
             let f = changed_file?;
             let stem = f.file_stem()?.to_str()?;
             // Avoid overly broad generic stems (`lib`, `main`, `mod`, `index`).
             if matches!(stem, "lib" | "main" | "mod" | "index" | "__init__") {
+                return None;
+            }
+            if stem.is_empty()
+                || stem.starts_with('-')
+                || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
                 return None;
             }
             argv.push(part.replace("{test_filter}", stem));
@@ -332,50 +431,90 @@ pub fn instantiate_argv(
     Some(argv)
 }
 
-/// Run verification tiers `1..=max_tier` for the first matching toolchain, stopping on first failure.
+/// Run verification tiers `1..=max_tier` across all changed files grouped by detected toolchain,
+/// stopping on first failure.
 pub async fn run_tiered_verify(
     ctx: &VerifyCtx,
     table: &ToolchainsTable,
     max_tier: u8,
 ) -> Result<VerifyReport, VerifyError> {
+    let cancel = AtomicBool::new(false);
+    run_tiered_verify_cancellable(ctx, table, max_tier, &cancel).await
+}
+
+/// Cancellable variant of [`run_tiered_verify`].
+pub async fn run_tiered_verify_cancellable(
+    ctx: &VerifyCtx,
+    table: &ToolchainsTable,
+    max_tier: u8,
+    cancel: &AtomicBool,
+) -> Result<VerifyReport, VerifyError> {
     let detected = table.detect(&ctx.workspace);
-    let Some(spec) = select_toolchain(&detected, &ctx.changes) else {
+    if detected.is_empty() {
         return Ok(VerifyReport {
             passed: true,
             failed_tier: None,
             outcomes: Vec::new(),
         });
-    };
+    }
 
-    let primary_file = ctx.changes.files.first().map(PathBuf::as_path);
-    let mapped_test =
-        primary_file.and_then(|f| map_related_tests(&ctx.workspace, f).into_iter().next());
-
+    let groups = group_files_by_toolchain(&detected, &ctx.changes);
     let mut outcomes = Vec::new();
-    for tier in 1..=max_tier.min(5) {
-        let Some(template) = spec.command_for_tier(tier) else {
-            continue;
-        };
-        let Some(argv) = instantiate_argv(template, primary_file, mapped_test.as_deref()) else {
-            continue;
-        };
-        let outcome = run_argv_bounded(
-            &ctx.workspace,
-            tier,
-            &spec.id,
-            &spec.diagnostic_format,
-            &argv,
-            ctx.timeout,
-        )
-        .await?;
-        let passed = outcome.passed;
-        outcomes.push(outcome);
-        if !passed {
-            return Ok(VerifyReport {
-                passed: false,
-                failed_tier: Some(tier),
-                outcomes,
-            });
+    let max_t = max_tier.min(5);
+
+    for (spec_idx, files) in groups {
+        let spec = &detected[spec_idx];
+        for tier in 1..=max_t {
+            if cancel.load(Ordering::Acquire) {
+                return Err(VerifyError::Cancelled);
+            }
+            let override_template = find_override_template(&ctx.overrides, &spec.id, tier)?;
+            let (template_owned, is_override) = match override_template {
+                Some(t) => (Some(t), true),
+                None => (spec.command_for_tier(tier).map(<[String]>::to_vec), false),
+            };
+            let Some(template) = template_owned else {
+                continue;
+            };
+            let toolchain_label = if is_override { "override" } else { &spec.id };
+
+            let mut seen_argv: BTreeSet<Vec<String>> = BTreeSet::new();
+            let candidates: Vec<Option<&Path>> = if files.is_empty() {
+                vec![None]
+            } else {
+                files.iter().map(|p| Some(*p)).collect()
+            };
+
+            for file_opt in candidates {
+                let mapped_test =
+                    file_opt.and_then(|f| map_related_tests(&ctx.workspace, f).into_iter().next());
+                let Some(argv) = instantiate_argv(&template, file_opt, mapped_test.as_deref())
+                else {
+                    continue;
+                };
+                if !seen_argv.insert(argv.clone()) {
+                    continue;
+                }
+                let outcome = run_argv_bounded_cancellable(
+                    &ctx.workspace,
+                    tier,
+                    toolchain_label,
+                    &spec.diagnostic_format,
+                    &argv,
+                    ctx.timeout,
+                    cancel,
+                )
+                .await?;
+                let passed = outcome.passed;
+                outcomes.push(outcome);
+                if !passed {
+                    return Ok(VerifyReport {
+                        passed: false,
+                        failed_tier: Some(tier),
+                        outcomes,
+                    });
+                }
+            }
         }
     }
 
@@ -386,26 +525,105 @@ pub async fn run_tiered_verify(
     })
 }
 
-fn select_toolchain<'a>(
-    detected: &'a [ToolchainSpec],
-    changes: &ChangeSet,
-) -> Option<&'a ToolchainSpec> {
+fn group_files_by_toolchain<'a>(
+    detected: &[ToolchainSpec],
+    changes: &'a ChangeSet,
+) -> Vec<(usize, Vec<&'a Path>)> {
+    if changes.files.is_empty() {
+        return vec![(0, Vec::new())];
+    }
+    let mut grouped: BTreeMap<usize, Vec<&'a Path>> = BTreeMap::new();
     for f in &changes.files {
         if let Some(ext) = f.extension().and_then(|s| s.to_str()) {
-            if let Some(found) = detected.iter().find(|s| {
+            if let Some(idx) = detected.iter().position(|s| {
                 s.file_extensions
                     .iter()
                     .any(|e| e.eq_ignore_ascii_case(ext))
             }) {
-                return Some(found);
+                grouped.entry(idx).or_default().push(f.as_path());
             }
         }
     }
-    detected.first()
+    if grouped.is_empty() {
+        vec![(0, Vec::new())]
+    } else {
+        grouped.into_iter().collect()
+    }
+}
+
+fn find_override_template(
+    overrides: &BTreeMap<String, String>,
+    spec_id: &str,
+    tier: u8,
+) -> Result<Option<Vec<String>>, VerifyError> {
+    let key_specific = format!("{spec_id}:tier{tier}");
+    let key_tier = format!("tier{tier}");
+    let raw = overrides
+        .get(&key_specific)
+        .or_else(|| overrides.get(&key_tier))
+        .or_else(|| (tier == 5).then(|| overrides.get(spec_id)).flatten());
+    let Some(cmd_str) = raw else {
+        return Ok(None);
+    };
+    let argv = split_argv_safely(cmd_str).map_err(|msg| VerifyError::Spawn {
+        cmd: cmd_str.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, msg),
+    })?;
+    Ok(Some(argv))
+}
+
+fn split_argv_safely(input: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        return Err("trailing backslash in override command".to_string());
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                c if c.is_whitespace() => {
+                    if !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                    }
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        return Err("trailing backslash in override command".to_string());
+                    }
+                }
+                other => cur.push(other),
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err("unclosed quote in override command".to_string());
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    if args.is_empty() {
+        return Err("override command is empty".to_string());
+    }
+    Ok(args)
 }
 
 /// Run an argv command directly inside an OS process tree (never via a shell string)
-/// with bounded output capture (draining excess to avoid SIGPIPE) and tree-killing timeout.
+/// with bounded head+tail output capture and tree-killing timeout.
 pub async fn run_argv_bounded(
     cwd: &Path,
     tier: u8,
@@ -414,20 +632,51 @@ pub async fn run_argv_bounded(
     argv: &[String],
     timeout_dur: Duration,
 ) -> Result<VerifyOutcome, VerifyError> {
+    let cancel = AtomicBool::new(false);
+    run_argv_bounded_cancellable(
+        cwd,
+        tier,
+        toolchain,
+        diag_format,
+        argv,
+        timeout_dur,
+        &cancel,
+    )
+    .await
+}
+
+async fn run_argv_bounded_cancellable(
+    cwd: &Path,
+    tier: u8,
+    toolchain: &str,
+    diag_format: &str,
+    argv: &[String],
+    timeout_dur: Duration,
+    cancel: &AtomicBool,
+) -> Result<VerifyOutcome, VerifyError> {
     let Some((prog, args)) = argv.split_first() else {
         return Err(VerifyError::Spawn {
             cmd: String::new(),
             source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
         });
     };
-    let resolved_prog = resolve_cross_platform_prog(prog);
+    let resolved_prog = resolve_cross_platform_prog(prog, cwd);
     let cwd = cwd.to_path_buf();
     let owned_args: Vec<String> = args.to_vec();
     let cmd_label = argv.join(" ");
     let toolchain = toolchain.to_string();
     let diag_format = diag_format.to_string();
-
-    tokio::task::spawn_blocking(move || {
+    let cancel_ptr = cancel.load(Ordering::Acquire);
+    if cancel_ptr {
+        return Err(VerifyError::Cancelled);
+    }
+    let cancel_flag = std::sync::Arc::new(AtomicBool::new(false));
+    let cancel_worker = std::sync::Arc::clone(&cancel_flag);
+    // Propagate external cancel via a lightweight poll on caller future? Better: spawn_blocking
+    // checks `cancel_worker`; synchronize once per iteration via select? Actually since
+    // `run_tiered_verify_cancellable` receives `&AtomicBool` (non-'static), we spawn a tiny
+    // wait loop that copies caller `cancel` into `cancel_worker` while joining `handle`!
+    let mut handle = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
         let mut cmd = Command::new(&resolved_prog);
         cmd.args(&owned_args)
@@ -435,6 +684,7 @@ pub async fn run_argv_bounded(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        scrub_child_env(&mut cmd);
 
         let mut managed = spawn_in_process_tree(&mut cmd).map_err(|source| VerifyError::Spawn {
             cmd: cmd_label.clone(),
@@ -445,6 +695,10 @@ pub async fn run_argv_bounded(
         let err_handle = managed.child.stderr.take().map(spawn_bounded_pipe_reader);
 
         let status = loop {
+            if cancel_worker.load(Ordering::Acquire) {
+                let _ = managed.terminate_tree(Duration::from_millis(500));
+                return Err(VerifyError::Cancelled);
+            }
             match managed.child.try_wait() {
                 Ok(Some(st)) => break st,
                 Ok(None) => {
@@ -478,7 +732,21 @@ pub async fn run_argv_bounded(
             combined.push_str(&String::from_utf8_lossy(&stderr_buf));
         }
 
-        let diagnostics = parse_diagnostics(&diag_format, &combined);
+        let mut diagnostics = parse_diagnostics(&diag_format, &combined);
+        let mut skipped = false;
+        if toolchain == "go"
+            && tier == 4
+            && status.success()
+            && combined.contains("[no tests to run]")
+        {
+            skipped = true;
+            diagnostics.push(Diagnostic {
+                file: None,
+                line: None,
+                severity: "warning".to_string(),
+                message: "go test reported [no tests to run] for targeted filter".to_string(),
+            });
+        }
         let trimmed_output = trim_verify_output(&combined, MAX_TRIMMED_VERIFY_BYTES);
         let mut full_argv = Vec::with_capacity(1 + owned_args.len());
         full_argv.push(resolved_prog);
@@ -487,72 +755,170 @@ pub async fn run_argv_bounded(
             tier,
             toolchain,
             passed: status.success(),
+            skipped,
             exit_code: status.code(),
             duration_ms: start.elapsed().as_millis() as u64,
             command: full_argv,
             diagnostics,
             trimmed_output,
         })
-    })
-    .await
-    .map_err(|e| VerifyError::Spawn {
-        cmd: "verify worker".to_string(),
-        source: std::io::Error::other(e.to_string()),
-    })?
+    });
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            cancel_flag.store(true, Ordering::Release);
+        }
+        tokio::select! {
+            res = &mut handle => {
+                return res.map_err(|e| VerifyError::Spawn {
+                    cmd: "verify worker".to_string(),
+                    source: std::io::Error::other(e.to_string()),
+                })?;
+            }
+            () = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+    }
+}
+
+fn scrub_child_env(cmd: &mut Command) {
+    cmd.env_clear();
+    for key in ALLOWED_ENV_VARS {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
 }
 
 fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
     mut reader: R,
 ) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
+        let mut head = Vec::new();
+        let mut tail: VecDeque<u8> = VecDeque::new();
+        let mut omitted: u64 = 0;
         let mut chunk = [0_u8; 4096];
         loop {
             match reader.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    // Retain up to MAX_VERIFY_RAW_BYTES, then drain and discard the rest
-                    // so the child never hits a spurious SIGPIPE/BrokenPipe.
-                    let remaining = MAX_VERIFY_RAW_BYTES.saturating_sub(kept.len());
-                    if remaining > 0 {
-                        let take = n.min(remaining);
-                        kept.extend_from_slice(&chunk[..take]);
+                    let mut slice = &chunk[..n];
+                    let head_rem = MAX_VERIFY_HEAD_BYTES.saturating_sub(head.len());
+                    if head_rem > 0 {
+                        let take = slice.len().min(head_rem);
+                        head.extend_from_slice(&slice[..take]);
+                        slice = &slice[take..];
+                    }
+                    if !slice.is_empty() {
+                        let overflow =
+                            (tail.len() + slice.len()).saturating_sub(MAX_VERIFY_TAIL_BYTES);
+                        if overflow > 0 {
+                            let drop_from_tail = overflow.min(tail.len());
+                            for _ in 0..drop_from_tail {
+                                let _ = tail.pop_front();
+                            }
+                            omitted = omitted.saturating_add(overflow as u64);
+                            if overflow > drop_from_tail {
+                                slice = &slice[(overflow - drop_from_tail)..];
+                            }
+                        }
+                        tail.extend(slice.iter().copied());
                     }
                 }
             }
         }
-        kept
+        let mut out = Vec::with_capacity(head.len() + tail.len() + 64);
+        out.extend_from_slice(&head);
+        if omitted > 0 {
+            let marker = format!("\n... [{omitted} bytes omitted] ...\n");
+            out.extend_from_slice(marker.as_bytes());
+        }
+        let (t1, t2) = tail.as_slices();
+        out.extend_from_slice(t1);
+        out.extend_from_slice(t2);
+        out
     })
 }
 
-fn resolve_cross_platform_prog(prog: &str) -> String {
+fn resolve_cross_platform_prog(prog: &str, cwd: &Path) -> String {
+    // Prefer workspace-local virtual environment binaries for Python tools.
+    if matches!(prog, "python3" | "python" | "ruff" | "pytest") {
+        let bin_name = if prog == "python3" { "python" } else { prog };
+        let venv_candidates = if cfg!(windows) {
+            [
+                cwd.join(".venv")
+                    .join("Scripts")
+                    .join(format!("{bin_name}.exe")),
+                cwd.join("venv")
+                    .join("Scripts")
+                    .join(format!("{bin_name}.exe")),
+            ]
+        } else {
+            [
+                cwd.join(".venv").join("bin").join(bin_name),
+                cwd.join("venv").join("bin").join(bin_name),
+            ]
+        };
+        for cand in venv_candidates {
+            if cand.is_file() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+
     if cfg!(windows) {
-        if prog == "python3" && !command_exists("python3") {
-            if command_exists("python") {
-                return "python".to_string();
+        if prog == "./gradlew" {
+            let bat = cwd.join("gradlew.bat");
+            if bat.is_file() {
+                return bat.to_string_lossy().into_owned();
             }
-            if command_exists("py") {
-                return "py".to_string();
+            return "gradlew.bat".to_string();
+        }
+        if prog == "python3" && resolve_on_path("python3").is_none() {
+            if let Some(p) = resolve_on_path("python") {
+                return p;
+            }
+            if let Some(p) = resolve_on_path("py") {
+                return p;
             }
         }
-        if prog == "npx" && !command_exists("npx") && command_exists("npx.cmd") {
-            return "npx.cmd".to_string();
-        }
-        if prog == "npm" && !command_exists("npm") && command_exists("npm.cmd") {
-            return "npm.cmd".to_string();
+        if let Some(p) = resolve_on_path(prog) {
+            return p;
         }
     }
     prog.to_string()
 }
 
-fn command_exists(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
+fn resolve_on_path(name: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        pathext
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        Vec::new()
     };
-    std::env::split_paths(&path_var).any(|dir| {
+
+    for dir in std::env::split_paths(&path_var) {
         let p = dir.join(name);
-        p.is_file() || (cfg!(windows) && dir.join(format!("{name}.exe")).is_file())
-    })
+        if p.is_file() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+        for ext in &exts {
+            let with_ext = dir.join(format!("{name}{ext}"));
+            if with_ext.is_file() {
+                return Some(with_ext.to_string_lossy().into_owned());
+            }
+            let lower_ext = dir.join(format!("{name}{}", ext.to_ascii_lowercase()));
+            if lower_ext.is_file() {
+                return Some(lower_ext.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -589,11 +955,22 @@ mod tests {
         assert_eq!(d_rs[0].file.as_deref(), Some("src/main.rs"));
         assert_eq!(d_rs[0].line, Some(12));
 
+        let rust_multi = "\x1b[31merror[E0308]\x1b[0m: mismatched types\n --> src/lib.rs:42:9\n";
+        let d_rs_m = parse_diagnostics("rustc", rust_multi);
+        assert_eq!(d_rs_m[0].file.as_deref(), Some("src/lib.rs"));
+        assert_eq!(d_rs_m[0].line, Some(42));
+
         let ts_err =
             "src/app.ts(8,14): error TS2322: Type 'string' is not assignable to type 'number'.\n";
         let d_ts = parse_diagnostics("tsc", ts_err);
         assert_eq!(d_ts[0].file.as_deref(), Some("src/app.ts"));
         assert_eq!(d_ts[0].line, Some(8));
+
+        let ts_pretty =
+            "src/app.ts:9:4 - error TS2322: Type 'number' is not assignable to type 'string'.\n";
+        let d_tsp = parse_diagnostics("tsc", ts_pretty);
+        assert_eq!(d_tsp[0].file.as_deref(), Some("src/app.ts"));
+        assert_eq!(d_tsp[0].line, Some(9));
 
         let py_err = "FAILED tests/test_math.py::test_add\ntests/test_math.py:14: AssertionError\n";
         let d_py = parse_diagnostics("pytest", py_err);
@@ -612,6 +989,27 @@ mod tests {
         let trimmed = trim_verify_output(&noisy, 600);
         assert!(trimmed.contains("real failure here"));
         assert!(trimmed.contains("lines omitted"));
+        assert!(trimmed.len() <= 600);
+
+        let long_err = format!("error: {}", "x".repeat(1000));
+        let trimmed_long = trim_verify_output(&long_err, 120);
+        assert!(trimmed_long.contains("error:"));
+        assert!(trimmed_long.len() <= 120);
+    }
+
+    #[test]
+    fn instantiate_argv_validates_placeholders() {
+        let tmpl = vec!["tool".to_string(), "{file}".to_string()];
+        assert!(instantiate_argv(&tmpl, Some(Path::new("-bad")), None).is_none());
+        assert!(instantiate_argv(&tmpl, Some(Path::new("ok.py")), None).is_some());
+
+        let ftmpl = vec![
+            "go".to_string(),
+            "test".to_string(),
+            "(?i){test_filter}".to_string(),
+        ];
+        assert!(instantiate_argv(&ftmpl, Some(Path::new("worker.go")), None).is_some());
+        assert!(instantiate_argv(&ftmpl, Some(Path::new("foo-bar.go")), None).is_none());
     }
 
     #[test]

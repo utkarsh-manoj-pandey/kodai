@@ -1,12 +1,23 @@
 //! Engine manifest, backend capabilities, and local engine installation registry.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
+
+/// Maximum bytes read from JSON configuration/manifest/profile files (4 MiB).
+pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Embedded manifest mapping `(engine_version, os, arch, backend)` to release assets.
 pub const EMBEDDED_MANIFEST_JSON: &str = include_str!("../assets/engines.json");
@@ -109,12 +120,17 @@ impl BackendCapability {
     }
 }
 
+/// Trait extension helpers live directly on [`EngineBackend`].
 /// Backend descriptor trait implemented for each [`BackendKind`].
 pub trait EngineBackend: Send + Sync {
     /// Kind identifier.
     fn kind(&self) -> BackendKind;
     /// Capability on the current OS and Kodai build.
     fn capability(&self, os: &str) -> BackendCapability;
+    /// Capability for a specific `(os, arch)` pair.
+    fn capability_for(&self, os: &str, _arch: &str) -> BackendCapability {
+        self.capability(os)
+    }
     /// Optional `--device` flag override when running CPU-only on a GPU-capable build.
     fn default_device_arg(&self) -> Option<&'static str>;
 }
@@ -155,7 +171,7 @@ impl EngineBackend for VulkanBackend {
     }
 }
 
-/// Apple Metal backend (supported on macOS).
+/// Apple Metal backend (supported on Apple Silicon macOS).
 #[derive(Debug, Default)]
 pub struct MetalBackend;
 impl EngineBackend for MetalBackend {
@@ -163,11 +179,33 @@ impl EngineBackend for MetalBackend {
         BackendKind::Metal
     }
     fn capability(&self, os: &str) -> BackendCapability {
-        if os == "macos" {
-            BackendCapability::Supported
-        } else {
+        if os != "macos" {
+            return BackendCapability::UnavailableOnOs {
+                reason: "Metal is only available on macOS.".to_string(),
+            };
+        }
+        if cfg!(all(target_os = "macos", not(target_arch = "aarch64"))) {
+            return BackendCapability::UnsupportedInBuild {
+                reason: format!(
+                    "No prebuilt Metal engine asset is available for macos/{}; use CPU.",
+                    std::env::consts::ARCH
+                ),
+            };
+        }
+        BackendCapability::Supported
+    }
+    fn capability_for(&self, os: &str, arch: &str) -> BackendCapability {
+        if os != "macos" {
             BackendCapability::UnavailableOnOs {
                 reason: "Metal is only available on macOS.".to_string(),
+            }
+        } else if arch == "aarch64" {
+            BackendCapability::Supported
+        } else {
+            BackendCapability::UnsupportedInBuild {
+                reason: format!(
+                    "No prebuilt Metal engine asset is available for macos/{arch}; use CPU."
+                ),
             }
         }
     }
@@ -312,28 +350,53 @@ impl EngineManifest {
         if let Ok(path) = std::env::var("KODAI_ENGINE_MANIFEST") {
             let trimmed = path.trim();
             if !trimmed.is_empty() {
-                let raw = std::fs::read_to_string(trimmed).map_err(|source| EngineError::Io {
-                    op: "read KODAI_ENGINE_MANIFEST",
-                    source,
-                })?;
+                let raw = read_file_to_string_capped(
+                    Path::new(trimmed),
+                    MAX_CONFIG_FILE_BYTES,
+                    "read KODAI_ENGINE_MANIFEST",
+                )?;
                 return Self::from_json_str(&raw);
             }
         }
         Self::from_json_str(EMBEDDED_MANIFEST_JSON)
     }
 
-    /// Parse a manifest from JSON text.
+    /// Parse and validate a manifest from JSON text.
     pub fn from_json_str(raw: &str) -> Result<Self, EngineError> {
         let parsed: Self =
             serde_json::from_str(raw).map_err(|err| EngineError::ManifestInvalid {
                 reason: err.to_string(),
             })?;
-        if parsed.pinned_version.trim().is_empty() {
-            return Err(EngineError::ManifestInvalid {
-                reason: "pinned_version must not be empty".to_string(),
-            });
-        }
+        parsed.validate()?;
         Ok(parsed)
+    }
+
+    /// Validate manifest fields (`pinned_version`, `engine_version`, `url`, `binaries`).
+    pub fn validate(&self) -> Result<(), EngineError> {
+        validate_version_tag(&self.pinned_version).map_err(|reason| {
+            EngineError::ManifestInvalid {
+                reason: format!("invalid pinned_version '{}': {reason}", self.pinned_version),
+            }
+        })?;
+        for asset in &self.assets {
+            validate_version_tag(&asset.engine_version).map_err(|reason| {
+                EngineError::ManifestInvalid {
+                    reason: format!(
+                        "invalid asset engine_version '{}': {reason}",
+                        asset.engine_version
+                    ),
+                }
+            })?;
+            validate_download_url(&asset.url).map_err(|reason| EngineError::ManifestInvalid {
+                reason: format!("invalid asset url '{}': {reason}", asset.url),
+            })?;
+            for bin in &asset.binaries {
+                validate_binary_name(bin).map_err(|reason| EngineError::ManifestInvalid {
+                    reason: format!("invalid asset binary entry '{bin}': {reason}"),
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Find an asset matching `(os, arch, backend)` (defaults to `pinned_version`).
@@ -440,16 +503,13 @@ impl EngineManager {
         if !path.exists() {
             return Ok(EngineRegistry::default());
         }
-        let raw = std::fs::read_to_string(&path).map_err(|source| EngineError::Io {
-            op: "read engine registry",
-            source,
-        })?;
+        let raw = read_file_to_string_capped(&path, MAX_CONFIG_FILE_BYTES, "read engine registry")?;
         serde_json::from_str(&raw).map_err(|err| EngineError::ManifestInvalid {
             reason: format!("corrupt engine registry '{}': {err}", path.display()),
         })
     }
 
-    /// Save the local engine registry atomically.
+    /// Save the local engine registry atomically with a unique temp file and `sync_all`.
     pub fn save_registry(&self, reg: &EngineRegistry) -> Result<(), EngineError> {
         let dir = self.engines_dir();
         std::fs::create_dir_all(&dir).map_err(|source| EngineError::Io {
@@ -457,20 +517,11 @@ impl EngineManager {
             source,
         })?;
         let path = self.registry_path();
-        let tmp = dir.join("registry.json.tmp");
         let data =
             serde_json::to_string_pretty(reg).map_err(|err| EngineError::ManifestInvalid {
                 reason: format!("serialize registry: {err}"),
             })?;
-        std::fs::write(&tmp, data).map_err(|source| EngineError::Io {
-            op: "write temporary registry",
-            source,
-        })?;
-        std::fs::rename(&tmp, &path).map_err(|source| EngineError::Io {
-            op: "commit engine registry",
-            source,
-        })?;
-        Ok(())
+        atomic_write_file(&path, data.as_bytes(), "write engine registry")
     }
 
     /// Record an installed engine and optionally mark it active if none is active yet.
@@ -494,25 +545,27 @@ impl EngineManager {
 
     /// Set the active backend (must be installed and supported in this build).
     pub fn use_backend(&self, backend: BackendKind) -> Result<InstalledEngine, EngineError> {
-        let cap = backend_impl(backend).capability(std::env::consts::OS);
-        if !cap.is_supported() {
-            let reason = match cap {
-                BackendCapability::UnsupportedInBuild { reason }
-                | BackendCapability::UnavailableOnOs { reason } => reason,
-                BackendCapability::Supported => unreachable!(),
-            };
-            return Err(EngineError::UnsupportedBackend {
-                backend: backend.to_string(),
-                reason,
-                hint: "choose `cpu`, `vulkan` (Linux/Windows), or `metal` (macOS).".to_string(),
-            });
+        let cap =
+            backend_impl(backend).capability_for(std::env::consts::OS, std::env::consts::ARCH);
+        match cap {
+            BackendCapability::Supported => {}
+            BackendCapability::UnsupportedInBuild { reason }
+            | BackendCapability::UnavailableOnOs { reason } => {
+                return Err(EngineError::UnsupportedBackend {
+                    backend: backend.to_string(),
+                    reason,
+                    hint:
+                        "choose `cpu`, `vulkan` (Linux/Windows), or `metal` (Apple Silicon macOS)."
+                            .to_string(),
+                });
+            }
         }
 
         let mut reg = self.load_registry()?;
         let found = reg
             .installed
             .iter()
-            .find(|e| e.backend == backend && e.server_binary.exists())
+            .find(|e| e.backend == backend && e.server_binary.is_file())
             .cloned()
             .ok_or_else(|| EngineError::UnsupportedBackend {
                 backend: backend.to_string(),
@@ -544,19 +597,60 @@ impl EngineManager {
             !matches
         });
         let removed_count = before - reg.installed.len();
+
+        let engines_dir = self.engines_dir();
+        let canon_engines = if engines_dir.exists() {
+            Some(
+                std::fs::canonicalize(&engines_dir).map_err(|source| EngineError::Io {
+                    op: "canonicalize engines directory",
+                    source,
+                })?,
+            )
+        } else {
+            None
+        };
+
+        // Validate every directory is strictly confined within `<data>/engines` before deleting.
+        let mut dirs_to_delete = Vec::new();
         for dir in removed_dirs {
-            if dir.exists() {
-                std::fs::remove_dir_all(&dir).map_err(|source| EngineError::Io {
-                    op: "remove engine directory",
+            if dir.symlink_metadata().is_ok() {
+                let canon_root =
+                    canon_engines
+                        .as_ref()
+                        .ok_or_else(|| EngineError::ManifestInvalid {
+                            reason: format!(
+                                "refused to delete '{}' because engines directory does not exist",
+                                dir.display()
+                            ),
+                        })?;
+                let canon_dir = std::fs::canonicalize(&dir).map_err(|source| EngineError::Io {
+                    op: "canonicalize engine install directory",
                     source,
                 })?;
+                if !canon_dir.starts_with(canon_root) || canon_dir == *canon_root {
+                    return Err(EngineError::ManifestInvalid {
+                        reason: format!(
+                            "refused to delete '{}' outside managed engines directory '{}'",
+                            dir.display(),
+                            canon_root.display()
+                        ),
+                    });
+                }
+                dirs_to_delete.push(canon_dir);
             }
+        }
+        for dir in dirs_to_delete {
+            std::fs::remove_dir_all(&dir).map_err(|source| EngineError::Io {
+                op: "remove engine directory",
+                source,
+            })?;
         }
         if reg.active_backend == Some(backend)
             && !reg.installed.iter().any(|e| e.backend == backend)
         {
-            reg.active_backend = reg.installed.first().map(|e| e.backend);
-            reg.active_version = reg.installed.first().map(|e| e.version.clone());
+            let next_active = reg.installed.iter().find(|e| is_entry_usable(e));
+            reg.active_backend = next_active.map(|e| e.backend);
+            reg.active_version = next_active.map(|e| e.version.clone());
         }
         self.save_registry(&reg)?;
         Ok(removed_count)
@@ -564,7 +658,7 @@ impl EngineManager {
 
     /// Resolve the best available `llama-server` executable:
     /// 1. Explicit installed managed engine matching `preferred_backend` (or active backend).
-    /// 2. Any installed managed engine.
+    /// 2. Any installed supported managed engine.
     /// 3. System `llama-server` on `PATH` (only if `allow_system_fallback` is true).
     pub fn resolve_engine(
         &self,
@@ -576,7 +670,7 @@ impl EngineManager {
             if let Some(found) = reg
                 .installed
                 .iter()
-                .find(|e| e.backend == pref && e.server_binary.exists())
+                .find(|e| e.backend == pref && is_entry_usable(e))
             {
                 return Ok(ResolvedEngine {
                     binary: found.server_binary.clone(),
@@ -590,7 +684,7 @@ impl EngineManager {
             if let Some(found) = reg
                 .installed
                 .iter()
-                .find(|e| e.backend == active && e.server_binary.exists())
+                .find(|e| e.backend == active && is_entry_usable(e))
             {
                 return Ok(ResolvedEngine {
                     binary: found.server_binary.clone(),
@@ -600,7 +694,7 @@ impl EngineManager {
                 });
             }
         }
-        if let Some(any) = reg.installed.iter().find(|e| e.server_binary.exists()) {
+        if let Some(any) = reg.installed.iter().find(|e| is_entry_usable(e)) {
             return Ok(ResolvedEngine {
                 binary: any.server_binary.clone(),
                 backend: any.backend,
@@ -622,7 +716,14 @@ impl EngineManager {
     }
 }
 
-/// Locate `llama-server` on `PATH` if installed on the system.
+fn is_entry_usable(entry: &InstalledEngine) -> bool {
+    backend_impl(entry.backend)
+        .capability_for(std::env::consts::OS, std::env::consts::ARCH)
+        .is_supported()
+        && entry.server_binary.is_file()
+}
+
+/// Locate `llama-server` on `PATH` if installed and executable on the system.
 #[must_use]
 pub fn find_system_llama_server() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
@@ -633,35 +734,260 @@ pub fn find_system_llama_server() -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(exe_name);
-        if candidate.is_file() {
-            return Some(candidate);
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            if meta.is_file() && is_executable(&meta) {
+                return Some(candidate);
+            }
         }
     }
     None
 }
 
-/// Find the expected server binary name inside an unpacked directory.
+#[cfg(unix)]
+fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+const MAX_FIND_BINARY_DEPTH: usize = 8;
+
+/// Find the expected server binary name inside an unpacked directory (without following
+/// directory symlinks, bounded to depth 8).
 #[must_use]
 pub fn find_binary_in_dir(root: &Path, candidates: &[String]) -> Option<PathBuf> {
+    find_binary_in_dir_bounded(root, candidates, 0)
+}
+
+fn find_binary_in_dir_bounded(root: &Path, candidates: &[String], depth: usize) -> Option<PathBuf> {
     for name in candidates {
         let direct = root.join(name);
         if direct.is_file() {
             return Some(direct);
         }
     }
+    if depth >= MAX_FIND_BINARY_DEPTH {
+        return None;
+    }
     // Some release archives nest files inside a single top-level `build/bin/` or `llama-bXXXX/` folder.
     let Ok(entries) = std::fs::read_dir(root) else {
         return None;
     };
     for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if let Some(found) = find_binary_in_dir(&p, candidates) {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            if let Some(found) = find_binary_in_dir_bounded(&entry.path(), candidates, depth + 1) {
                 return Some(found);
             }
         }
     }
     None
+}
+
+/// Validate an engine version tag (`[A-Za-z0-9._-]+`, rejecting `.`/`..`/path separators).
+pub(crate) fn validate_version_tag(ver: &str) -> Result<(), String> {
+    if ver.is_empty() || ver == "." || ver == ".." {
+        return Err("version tag must be non-empty and not '.' or '..'".to_string());
+    }
+    if !ver
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("version tag may only contain [A-Za-z0-9._-]".to_string());
+    }
+    Ok(())
+}
+
+/// Validate a binary entry name is a single `Component::Normal` filename.
+pub(crate) fn validate_binary_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0', ':'])
+        || name.chars().any(char::is_control)
+    {
+        return Err("must be a single safe filename".to_string());
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err("must contain exactly one normal path component".to_string()),
+    }
+}
+
+/// True if `host` refers to the local loopback interface.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if trimmed == "localhost" {
+        return true;
+    }
+    trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// True if `ip` is private, loopback, link-local, CGNAT, multicast, unspecified, or reserved.
+pub(crate) fn is_disallowed_redirect_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || oct[0] == 0
+                || (oct[0] == 100 && (64..=127).contains(&oct[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_redirect_ip(IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            let unique_local = (segs[0] & 0xfe00) == 0xfc00;
+            let link_local = (segs[0] & 0xffc0) == 0xfe80;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || unique_local
+                || link_local
+        }
+    }
+}
+
+/// True if `host` is localhost, `.localhost`, or a disallowed private/loopback IP literal.
+pub(crate) fn is_disallowed_redirect_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if trimmed == "localhost" || trimmed.ends_with(".localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<IpAddr>()
+        .is_ok_and(is_disallowed_redirect_ip)
+}
+
+/// Validate a download URL: requires `https://` unless the host is loopback HTTP.
+/// Returns `Ok(is_loopback)`.
+pub(crate) fn validate_download_url(raw: &str) -> Result<bool, String> {
+    let parsed = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL must include a host".to_string())?;
+    let loopback = is_loopback_host(host);
+    match parsed.scheme() {
+        "https" => Ok(loopback),
+        "http" if loopback => Ok(true),
+        "http" => Err("plain HTTP is only allowed for loopback hosts; use https://".to_string()),
+        other => Err(format!("unsupported URL scheme '{other}' (expected https)")),
+    }
+}
+
+/// Verify a local sidecar URL uses `http`/`https` and targets a loopback host only.
+pub(crate) fn validate_loopback_url(raw: &str) -> Result<(), String> {
+    let parsed = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "unsupported sidecar URL scheme '{}' (expected http/https)",
+            parsed.scheme()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "sidecar URL must include a host".to_string())?;
+    if !is_loopback_host(host) {
+        return Err(format!(
+            "refused to attach local API key to non-loopback host '{host}'"
+        ));
+    }
+    Ok(())
+}
+
+/// Read a regular file into a `String`, refusing files exceeding `max_bytes`.
+pub(crate) fn read_file_to_string_capped(
+    path: &Path,
+    max_bytes: u64,
+    op: &'static str,
+) -> Result<String, EngineError> {
+    let file = std::fs::File::open(path).map_err(|source| EngineError::Io { op, source })?;
+    let meta = file
+        .metadata()
+        .map_err(|source| EngineError::Io { op, source })?;
+    if !meta.is_file() {
+        return Err(EngineError::ManifestInvalid {
+            reason: format!("'{}' is not a regular file", path.display()),
+        });
+    }
+    if meta.len() > max_bytes {
+        return Err(EngineError::ManifestInvalid {
+            reason: format!(
+                "'{}' exceeds maximum allowed size of {max_bytes} bytes",
+                path.display()
+            ),
+        });
+    }
+    let mut out = String::new();
+    let read = file
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut out)
+        .map_err(|source| EngineError::Io { op, source })?;
+    if read as u64 > max_bytes {
+        return Err(EngineError::ManifestInvalid {
+            reason: format!(
+                "'{}' grew beyond maximum allowed size of {max_bytes} bytes",
+                path.display()
+            ),
+        });
+    }
+    Ok(out)
+}
+
+/// Atomically write `data` to `path` via a unique temp file + `sync_all` + rename.
+pub(crate) fn atomic_write_file(
+    path: &Path,
+    data: &[u8],
+    op: &'static str,
+) -> Result<(), EngineError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|source| EngineError::Io { op, source })?;
+    if let Err(source) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(EngineError::Io { op, source });
+    }
+    drop(file);
+    if let Err(source) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(EngineError::Io { op, source });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -724,5 +1050,76 @@ mod tests {
         let removed = mgr.remove_backend(BackendKind::Cpu, None).expect("remove");
         assert_eq!(removed, 1);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn manifest_validation_rejects_bad_version_url_and_binaries() {
+        let bad_ver = r#"{"pinned_version":"../evil","assets":[]}"#;
+        assert!(EngineManifest::from_json_str(bad_ver).is_err());
+
+        let bad_url = r#"{
+            "pinned_version":"b1",
+            "assets":[{
+                "engine_version":"b1","os":"linux","arch":"x86_64","backend":"cpu",
+                "url":"http://example.com/e.tar.gz","sha256":"pending-release-pin",
+                "size_bytes":0,"archive_format":"tar_gz","binaries":["llama-server"]
+            }]
+        }"#;
+        assert!(EngineManifest::from_json_str(bad_url).is_err());
+
+        let bad_bin = r#"{
+            "pinned_version":"b1",
+            "assets":[{
+                "engine_version":"b1","os":"linux","arch":"x86_64","backend":"cpu",
+                "url":"https://example.com/e.tar.gz","sha256":"pending-release-pin",
+                "size_bytes":0,"archive_format":"tar_gz","binaries":["../llama-server"]
+            }]
+        }"#;
+        assert!(EngineManifest::from_json_str(bad_bin).is_err());
+
+        // Loopback HTTP is permitted for tests.
+        let ok_loopback = r#"{
+            "pinned_version":"b1",
+            "assets":[{
+                "engine_version":"b1","os":"linux","arch":"x86_64","backend":"cpu",
+                "url":"http://127.0.0.1:8080/e.tar.gz","sha256":"pending-release-pin",
+                "size_bytes":0,"archive_format":"tar_gz","binaries":["llama-server"]
+            }]
+        }"#;
+        assert!(EngineManifest::from_json_str(ok_loopback).is_ok());
+
+        // Intel macOS reports UnsupportedInBuild for Metal.
+        assert!(!backend_impl(BackendKind::Metal)
+            .capability_for("macos", "x86_64")
+            .is_supported());
+        assert!(backend_impl(BackendKind::Metal)
+            .capability_for("macos", "aarch64")
+            .is_supported());
+    }
+
+    #[test]
+    fn remove_backend_refuses_escape_outside_engines_dir() {
+        let tmp = TempDir::new().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let sentinel = outside.join("keep.txt");
+        std::fs::write(&sentinel, b"do not delete").expect("write");
+
+        let mgr = EngineManager::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(mgr.engines_dir()).expect("mkdir engines");
+        let reg = EngineRegistry {
+            active_backend: Some(BackendKind::Cpu),
+            active_version: Some("b1".into()),
+            installed: vec![InstalledEngine {
+                version: "b1".into(),
+                backend: BackendKind::Cpu,
+                install_dir: outside.clone(),
+                server_binary: sentinel.clone(),
+                sha256: "abc".into(),
+            }],
+        };
+        mgr.save_registry(&reg).expect("save");
+        assert!(mgr.remove_backend(BackendKind::Cpu, None).is_err());
+        assert!(sentinel.exists());
     }
 }

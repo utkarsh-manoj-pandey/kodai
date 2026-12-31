@@ -1,10 +1,10 @@
 //! Path confinement, protected-path enforcement, TOCTOU-hardened opens,
 //! read-before-write tracking, and atomic writes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -21,8 +21,19 @@ const DEFAULT_PROTECTED_PATHS_TOML: &str = include_str!("../../../rules/protecte
 /// Maximum allowed input path length in bytes.
 pub const MAX_PATH_INPUT_BYTES: usize = 4096;
 
+/// Maximum file size hashed during read-before-write verification (64 MiB).
+const MAX_FINGERPRINT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Streaming buffer size for SHA-256 computation (64 KiB).
+const HASH_BUF_BYTES: usize = 64 * 1024;
+
 /// Maximum retries for atomic file replacement on transient sharing violations.
 const ATOMIC_WRITE_RETRIES: usize = 5;
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// Requested filesystem access kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +55,7 @@ pub enum Access {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SafePath {
     inner: PathBuf,
+    parent_canonical: Option<PathBuf>,
 }
 
 impl SafePath {
@@ -97,12 +109,39 @@ impl FileFingerprint {
         }
     }
 
-    /// Compute a fingerprint by reading `path`.
+    /// Compute a fingerprint by streaming `path` (bounded to 64 MiB).
     pub fn from_path(path: &Path) -> Result<Self, std::io::Error> {
-        let bytes = fs::read(path)?;
-        let meta = fs::metadata(path).ok();
-        Ok(Self::from_bytes_and_meta(&bytes, meta.as_ref()))
+        let file = File::open(path)?;
+        fingerprint_from_file(file)
     }
+}
+
+fn fingerprint_from_file(file: File) -> Result<FileFingerprint, std::io::Error> {
+    let meta = file.metadata().ok();
+    let mut reader = file.take(MAX_FINGERPRINT_BYTES.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; HASH_BUF_BYTES];
+    let mut size = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        size = size.saturating_add(n as u64);
+        if size > MAX_FINGERPRINT_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("file exceeds fingerprint size cap ({MAX_FINGERPRINT_BYTES} bytes)"),
+            ));
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    Ok(FileFingerprint {
+        sha256: digest,
+        mtime: meta.and_then(|m| m.modified().ok()),
+        size,
+    })
 }
 
 /// Reason a path operation was denied.
@@ -243,6 +282,8 @@ impl ProtectedPaths {
         let os_entry = &parsed.os.macos;
         #[cfg(all(unix, not(target_os = "macos")))]
         let os_entry = &parsed.os.unix;
+        #[cfg(not(any(unix, windows)))]
+        let os_entry = &parsed.os.unix;
 
         for p in &os_entry.system_prefixes {
             system_prefixes.push(normalize_for_match(p));
@@ -289,19 +330,23 @@ impl ProtectedPaths {
             }
         }
 
-        if let Some(home) = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
+        if let Some(home_raw) = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
             .map(PathBuf::from)
         {
-            let norm_home = normalize_for_match(&home.to_string_lossy());
-            for rel_deny in &self.home_relative {
-                let target = format!("{norm_home}/{rel_deny}");
-                if norm_full == target || norm_full.starts_with(&format!("{target}/")) {
-                    return Err(PathDenied::Protected {
-                        input: rel_str.to_string(),
-                        access,
-                        rule: format!("inside protected home path '~/{rel_deny}'"),
-                    });
+            let home_canon = dunce::canonicalize(&home_raw).unwrap_or(home_raw);
+            let norm_home = normalize_for_match(&home_canon.to_string_lossy());
+            if !norm_home.is_empty() {
+                for rel_deny in &self.home_relative {
+                    let target = format!("{norm_home}/{rel_deny}");
+                    if norm_full == target || norm_full.starts_with(&format!("{target}/")) {
+                        return Err(PathDenied::Protected {
+                            input: rel_str.to_string(),
+                            access,
+                            rule: format!("inside protected home path '~/{rel_deny}'"),
+                        });
+                    }
                 }
             }
         }
@@ -331,6 +376,37 @@ fn build_case_insensitive_globset(patterns: &[String]) -> Result<GlobSet, PathDe
 /// Maximum tracked read-before-write fingerprints retained per workspace.
 pub const MAX_FINGERPRINTS: usize = 4_096;
 
+#[derive(Debug, Clone)]
+struct TrackedFile {
+    fp: FileFingerprint,
+    created: bool,
+}
+
+#[derive(Debug, Default)]
+struct TrackedFiles {
+    map: HashMap<PathBuf, TrackedFile>,
+    order: VecDeque<PathBuf>,
+}
+
+impl TrackedFiles {
+    fn insert(&mut self, path: PathBuf, fp: FileFingerprint, created: bool) {
+        if let Some(existing) = self.map.get_mut(&path) {
+            existing.fp = fp;
+            existing.created |= created;
+            return;
+        }
+        while self.map.len() >= MAX_FINGERPRINTS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(path.clone());
+        self.map.insert(path, TrackedFile { fp, created });
+    }
+}
+
 /// Workspace boundary and read-before-write state.
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -340,10 +416,9 @@ pub struct Workspace {
     pub allowed_roots: Vec<PathBuf>,
     /// Protected-path rules.
     pub protected: ProtectedPaths,
-    /// Read-before-write fingerprint registry.
-    fingerprints: Arc<Mutex<HashMap<PathBuf, FileFingerprint>>>,
-    /// Paths explicitly created in this session (allowed to write without prior read).
-    created: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Single bounded FIFO-evicted table combining fingerprint and creation flag
+    /// so `created` is never retained after its fingerprint is evicted.
+    tracked: Arc<Mutex<TrackedFiles>>,
 }
 
 impl Workspace {
@@ -357,8 +432,7 @@ impl Workspace {
             root: canonical.clone(),
             allowed_roots: vec![canonical],
             protected: ProtectedPaths::load_default()?,
-            fingerprints: Arc::new(Mutex::new(HashMap::new())),
-            created: Arc::new(Mutex::new(HashSet::new())),
+            tracked: Arc::new(Mutex::new(TrackedFiles::default())),
         })
     }
 
@@ -372,60 +446,43 @@ impl Workspace {
         Ok(self)
     }
 
-    /// Record a file fingerprint after reading `path` (bounded to [`MAX_FINGERPRINTS`]).
+    /// Record a file fingerprint after reading `path` (bounded FIFO up to [`MAX_FINGERPRINTS`]).
     pub fn record_read(&self, path: &SafePath, fingerprint: FileFingerprint) {
-        if let Ok(mut guard) = self.fingerprints.lock() {
-            if guard.len() >= MAX_FINGERPRINTS && !guard.contains_key(path.as_path()) {
-                if let Some(first_key) = guard.keys().next().cloned() {
-                    guard.remove(&first_key);
-                }
-            }
-            guard.insert(path.as_path().to_path_buf(), fingerprint);
+        if let Ok(mut guard) = self.tracked.lock() {
+            guard.insert(path.as_path().to_path_buf(), fingerprint, false);
         }
     }
 
-    /// Record that `path` was created in this session (bounded to [`MAX_FINGERPRINTS`]).
+    /// Record that `path` was created in this session (bounded FIFO up to [`MAX_FINGERPRINTS`]).
     pub fn record_created(&self, path: &SafePath, fingerprint: FileFingerprint) {
-        if let Ok(mut guard) = self.created.lock() {
-            if guard.len() >= MAX_FINGERPRINTS && !guard.contains(path.as_path()) {
-                if let Some(first_key) = guard.iter().next().cloned() {
-                    guard.remove(&first_key);
-                }
-            }
-            guard.insert(path.as_path().to_path_buf());
+        if let Ok(mut guard) = self.tracked.lock() {
+            guard.insert(path.as_path().to_path_buf(), fingerprint, true);
         }
-        self.record_read(path, fingerprint);
     }
 
     /// Verify `path` was read/created in this session and has not changed on disk.
     pub fn verify_unchanged_for_write(&self, path: &SafePath) -> Result<(), PathDenied> {
         let p = path.as_path();
-        let recorded = self
-            .fingerprints
-            .lock()
-            .ok()
-            .and_then(|g| g.get(p).cloned());
-        let was_created = self.created.lock().ok().is_some_and(|g| g.contains(p));
+        let expected = self.tracked.lock().ok().and_then(|g| g.map.get(p).cloned());
 
-        let Some(expected) = recorded else {
-            if !was_created {
-                return Err(PathDenied::ReadBeforeWrite {
-                    path: p.display().to_string(),
-                });
-            }
-            return Ok(());
+        let Some(entry) = expected else {
+            return Err(PathDenied::ReadBeforeWrite {
+                path: p.display().to_string(),
+            });
         };
 
-        let current = FileFingerprint::from_path(p).map_err(|e| PathDenied::Io {
+        let file = open_verified_read(path)?;
+        let current = fingerprint_from_file(file).map_err(|e| PathDenied::Io {
             input: p.display().to_string(),
             reason: format!("failed to re-hash file before write: {e}"),
         })?;
 
-        if current.sha256 != expected.sha256 || current.size != expected.size {
+        if current.sha256 != entry.fp.sha256 || current.size != entry.fp.size {
             return Err(PathDenied::ExternalChange {
                 path: p.display().to_string(),
             });
         }
+        let _ = entry.created;
         Ok(())
     }
 }
@@ -443,16 +500,21 @@ pub fn resolve(ws: &Workspace, input: &str, access: Access) -> Result<SafePath, 
                 reason: format!("cannot resolve path: {e}"),
             })?
         }
-        Access::Write | Access::Create => {
-            if candidate.exists() {
-                dunce::canonicalize(&candidate).map_err(|e| PathDenied::Io {
-                    input: input.to_string(),
-                    reason: format!("cannot resolve existing target: {e}"),
-                })?
-            } else {
+        Access::Write | Access::Create => match fs::symlink_metadata(&candidate) {
+            Ok(_) => dunce::canonicalize(&candidate).map_err(|e| PathDenied::Io {
+                input: input.to_string(),
+                reason: format!("cannot resolve existing target (or dangling symlink): {e}"),
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 canonicalize_nonexistent(&candidate, input)?
             }
-        }
+            Err(e) => {
+                return Err(PathDenied::Io {
+                    input: input.to_string(),
+                    reason: format!("cannot inspect target path: {e}"),
+                });
+            }
+        },
     };
 
     if !is_within_allowed_roots(&canonical, &ws.allowed_roots) {
@@ -469,7 +531,11 @@ pub fn resolve(ws: &Workspace, input: &str, access: Access) -> Result<SafePath, 
 
     ws.protected.check(&canonical, &rel, access)?;
 
-    Ok(SafePath { inner: canonical })
+    let parent_canonical = canonical.parent().map(Path::to_path_buf);
+    Ok(SafePath {
+        inner: canonical,
+        parent_canonical,
+    })
 }
 
 /// Open an existing file for reading with TOCTOU symlink/identity hardening.
@@ -497,7 +563,7 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
         }
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(p)
             .map_err(|e| PathDenied::Io {
                 input: p.display().to_string(),
@@ -518,7 +584,58 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
         Ok(file)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let pre_meta = fs::symlink_metadata(p).map_err(|e| PathDenied::Io {
+            input: p.display().to_string(),
+            reason: format!("symlink_metadata failed: {e}"),
+        })?;
+        if pre_meta.file_type().is_symlink()
+            || pre_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || !pre_meta.file_type().is_file()
+        {
+            return Err(PathDenied::Io {
+                input: p.display().to_string(),
+                reason: "target is a symlink/reparse point or not a regular file".to_string(),
+            });
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(p)
+            .map_err(|e| PathDenied::Io {
+                input: p.display().to_string(),
+                reason: format!("open failed: {e}"),
+            })?;
+        let post_meta = file.metadata().map_err(|e| PathDenied::Io {
+            input: p.display().to_string(),
+            reason: format!("handle metadata check failed: {e}"),
+        })?;
+        if !post_meta.file_type().is_file()
+            || post_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(PathDenied::Io {
+                input: p.display().to_string(),
+                reason: "file handle refers to a reparse point or non-regular file".to_string(),
+            });
+        }
+        let re_canon = dunce::canonicalize(p).map_err(|e| PathDenied::Io {
+            input: p.display().to_string(),
+            reason: format!("re-canonicalize failed: {e}"),
+        })?;
+        if normalize_for_match(&re_canon.to_string_lossy())
+            != normalize_for_match(&p.to_string_lossy())
+        {
+            return Err(PathDenied::Io {
+                input: p.display().to_string(),
+                reason: "path target changed between check and open".to_string(),
+            });
+        }
+        Ok(file)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         let file = OpenOptions::new()
             .read(true)
@@ -543,30 +660,56 @@ pub fn open_verified_read(path: &SafePath) -> Result<File, PathDenied> {
     }
 }
 
+/// Atomically write `bytes` to `target` while also verifying `target` remains inside `ws`.
+pub fn atomic_write_in(ws: &Workspace, target: &SafePath, bytes: &[u8]) -> Result<(), PathDenied> {
+    if !is_within_allowed_roots(target.as_path(), &ws.allowed_roots) {
+        return Err(PathDenied::OutsideWorkspace {
+            input: target.as_path().display().to_string(),
+        });
+    }
+    atomic_write(target, bytes)
+}
+
 /// Atomically write `bytes` to `target` using a temp file in the same directory,
-/// `sync_all()`, and bounded-retry rename/persist, preserving Unix permissions.
+/// `sync_all()`, and bounded-retry rename/persist, preserving Unix permissions and
+/// rejecting symlink swaps on the destination or its parent directory chain.
 pub fn atomic_write(target: &SafePath, bytes: &[u8]) -> Result<(), PathDenied> {
     let dest = target.as_path();
     let parent = dest.parent().ok_or_else(|| PathDenied::Io {
         input: dest.display().to_string(),
         reason: "target has no parent directory".to_string(),
     })?;
+    let expected_parent = target.parent_canonical.as_deref().unwrap_or(parent);
+
+    // Verify no existing ancestor of `parent` was swapped with a symlink before mkdir.
+    verify_parent_ancestors_no_symlink(parent, dest)?;
+
     fs::create_dir_all(parent).map_err(|e| PathDenied::Io {
         input: dest.display().to_string(),
         reason: format!("failed to create parent directories: {e}"),
     })?;
 
-    // Guard against symlink swap of parent or destination between resolve() and persist().
-    if let Ok(meta) = fs::symlink_metadata(dest) {
-        if meta.file_type().is_symlink() {
+    verify_parent_matches_canonical(parent, expected_parent, dest)?;
+
+    // Guard against symlink swap of destination using `symlink_metadata` (never `metadata`).
+    let existing_perms = match fs::symlink_metadata(dest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                return Err(PathDenied::Io {
+                    input: dest.display().to_string(),
+                    reason: "refusing to overwrite symlink target (TOCTOU guard)".to_string(),
+                });
+            }
+            Some(meta.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
             return Err(PathDenied::Io {
                 input: dest.display().to_string(),
-                reason: "refusing to overwrite symlink target (TOCTOU guard)".to_string(),
+                reason: format!("symlink_metadata failed for target: {e}"),
             });
         }
-    }
-
-    let existing_perms = fs::metadata(dest).ok().map(|m| m.permissions());
+    };
 
     let mut last_err = None;
     for attempt in 0..ATOMIC_WRITE_RETRIES {
@@ -585,7 +728,28 @@ pub fn atomic_write(target: &SafePath, bytes: &[u8]) -> Result<(), PathDenied> {
         })?;
 
         if let Some(ref perms) = existing_perms {
-            let _ = fs::set_permissions(tmp.path(), perms.clone());
+            #[cfg(unix)]
+            {
+                fs::set_permissions(tmp.path(), perms.clone()).map_err(|e| PathDenied::Io {
+                    input: dest.display().to_string(),
+                    reason: format!("failed to preserve permissions on temp file: {e}"),
+                })?;
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = fs::set_permissions(tmp.path(), perms.clone());
+            }
+        }
+
+        // Re-verify parent and destination immediately before `persist`.
+        verify_parent_matches_canonical(parent, expected_parent, dest)?;
+        if let Ok(meta) = fs::symlink_metadata(dest) {
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                return Err(PathDenied::Io {
+                    input: dest.display().to_string(),
+                    reason: "target became a symlink before persist (TOCTOU guard)".to_string(),
+                });
+            }
         }
 
         match tmp.persist(dest) {
@@ -604,6 +768,103 @@ pub fn atomic_write(target: &SafePath, bytes: &[u8]) -> Result<(), PathDenied> {
             last_err.unwrap_or_else(|| "unknown error".to_string())
         ),
     })
+}
+
+fn verify_parent_ancestors_no_symlink(parent: &Path, dest: &Path) -> Result<(), PathDenied> {
+    let mut cur = Some(parent);
+    while let Some(dir) = cur {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                    return Err(PathDenied::Io {
+                        input: dest.display().to_string(),
+                        reason: format!(
+                            "refusing symlink ancestor directory '{}' (TOCTOU guard)",
+                            dir.display()
+                        ),
+                    });
+                }
+                let canon = dunce::canonicalize(dir).map_err(|e| PathDenied::Io {
+                    input: dest.display().to_string(),
+                    reason: format!("cannot canonicalize ancestor '{}': {e}", dir.display()),
+                })?;
+                if normalize_for_match(&canon.to_string_lossy())
+                    != normalize_for_match(&dir.to_string_lossy())
+                {
+                    return Err(PathDenied::Io {
+                        input: dest.display().to_string(),
+                        reason: format!(
+                            "ancestor directory '{}' changed canonical target (TOCTOU guard)",
+                            dir.display()
+                        ),
+                    });
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cur = dir.parent();
+            }
+            Err(e) => {
+                return Err(PathDenied::Io {
+                    input: dest.display().to_string(),
+                    reason: format!("cannot inspect ancestor '{}': {e}", dir.display()),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_parent_matches_canonical(
+    parent: &Path,
+    expected_parent: &Path,
+    dest: &Path,
+) -> Result<(), PathDenied> {
+    let meta = fs::symlink_metadata(parent).map_err(|e| PathDenied::Io {
+        input: dest.display().to_string(),
+        reason: format!(
+            "symlink_metadata failed for parent '{}': {e}",
+            parent.display()
+        ),
+    })?;
+    if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+        return Err(PathDenied::Io {
+            input: dest.display().to_string(),
+            reason: format!(
+                "refusing symlink parent directory '{}' (TOCTOU guard)",
+                parent.display()
+            ),
+        });
+    }
+    let canon = dunce::canonicalize(parent).map_err(|e| PathDenied::Io {
+        input: dest.display().to_string(),
+        reason: format!("cannot canonicalize parent '{}': {e}", parent.display()),
+    })?;
+    if normalize_for_match(&canon.to_string_lossy())
+        != normalize_for_match(&expected_parent.to_string_lossy())
+    {
+        return Err(PathDenied::Io {
+            input: dest.display().to_string(),
+            reason: format!(
+                "parent directory '{}' swapped after resolve (TOCTOU guard)",
+                parent.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 fn validate_raw_input(input: &str) -> Result<(), PathDenied> {
@@ -640,16 +901,18 @@ fn validate_raw_input(input: &str) -> Result<(), PathDenied> {
         }
     }
 
-    // Check Windows drive-relative (`C:foo`), Alternate Data Streams (`file.txt:stream`),
-    // reserved device names, trailing dots/spaces, and Unicode format/bidi characters.
+    // Reject control characters, zero-width characters, and bidi format controls.
+    // Note: no Unicode NFC/NFKC normalization crate is linked in `kodai-safety`.
     for ch in input.chars() {
-        if matches!(
-            ch,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
-        ) {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            )
+        {
             return Err(PathDenied::InvalidSyntax {
                 input: input.to_string(),
-                reason: "path contains hidden zero-width or bidi control character".to_string(),
+                reason: "path contains control, zero-width, or bidi format character".to_string(),
             });
         }
     }
@@ -717,7 +980,11 @@ fn is_windows_short_name_alias(segment: &str) -> bool {
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment);
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .trim_end_matches([' ', '.']);
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -725,6 +992,9 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "CLOCK$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -777,15 +1047,27 @@ fn canonicalize_nonexistent(candidate: &Path, input: &str) -> Result<PathBuf, Pa
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = candidate;
     loop {
-        if cur.exists() {
-            let mut base = dunce::canonicalize(cur).map_err(|e| PathDenied::Io {
-                input: input.to_string(),
-                reason: format!("cannot canonicalize ancestor '{}': {e}", cur.display()),
-            })?;
-            for seg in tail.into_iter().rev() {
-                base.push(seg);
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                let mut base = dunce::canonicalize(cur).map_err(|e| PathDenied::Io {
+                    input: input.to_string(),
+                    reason: format!(
+                        "cannot canonicalize ancestor '{}' (or dangling symlink): {e}",
+                        cur.display()
+                    ),
+                })?;
+                for seg in tail.into_iter().rev() {
+                    base.push(seg);
+                }
+                return Ok(base);
             }
-            return Ok(base);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(PathDenied::Io {
+                    input: input.to_string(),
+                    reason: format!("cannot inspect ancestor '{}': {e}", cur.display()),
+                });
+            }
         }
         let name = cur
             .file_name()
@@ -814,8 +1096,6 @@ fn normalize_for_match(raw: &str) -> String {
     if cfg!(any(target_os = "windows", target_os = "macos")) {
         trimmed.to_lowercase()
     } else {
-        // Also fold ASCII case on `.git` / `.env` checks via globset case-insensitivity;
-        // keep exact case for root prefix comparisons on Linux.
         trimmed.to_string()
     }
 }
@@ -826,7 +1106,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn rejects_traversal_nul_schemes_ads_reserved_and_trailing_dots() {
+    fn rejects_traversal_nul_schemes_ads_reserved_controls_and_trailing_dots() {
         let dir = TempDir::new().expect("tempdir");
         let ws = Workspace::new(dir.path().to_path_buf()).expect("ws");
 
@@ -834,12 +1114,20 @@ mod tests {
             "",
             "   ",
             "a\0b.txt",
+            "a\nb.txt",
+            "a\rb.txt",
+            "a\x07b.txt",
+            "a\x7fb.txt",
             "file:///etc/passwd",
             "\\\\server\\share\\file",
             "//server/share/file",
             "C:relative.txt",
             "file.txt:ads_stream",
             "CON",
+            "CONIN$",
+            "CONOUT$",
+            "CLOCK$",
+            "CON .txt",
             "nul.txt",
             "COM1.log",
             "foo./bar.txt",
@@ -887,7 +1175,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn blocks_symlink_escape_outside_workspace() {
+    fn blocks_symlink_escape_and_dangling_symlinks() {
         let ws_dir = TempDir::new().expect("ws");
         let outside_dir = TempDir::new().expect("outside");
         fs::write(outside_dir.path().join("secret.txt"), "topsecret").expect("write");
@@ -895,14 +1183,31 @@ mod tests {
         let link_path = ws_dir.path().join("escape_link");
         std::os::unix::fs::symlink(outside_dir.path(), &link_path).expect("symlink");
 
+        let dangling = ws_dir.path().join("dangling.txt");
+        std::os::unix::fs::symlink(outside_dir.path().join("missing.txt"), &dangling)
+            .expect("dangling");
+
+        let dangling_dir = ws_dir.path().join("dangling_dir");
+        std::os::unix::fs::symlink(outside_dir.path().join("nope_dir"), &dangling_dir)
+            .expect("dangling dir");
+
         let ws = Workspace::new(ws_dir.path().to_path_buf()).expect("ws");
-        let res = resolve(&ws, "escape_link/secret.txt", Access::Read);
-        assert!(matches!(res, Err(PathDenied::OutsideWorkspace { .. })));
+        assert!(matches!(
+            resolve(&ws, "escape_link/secret.txt", Access::Read),
+            Err(PathDenied::OutsideWorkspace { .. })
+        ));
+        for access in [Access::Read, Access::Write, Access::Create, Access::Delete] {
+            assert!(
+                resolve(&ws, "dangling.txt", access).is_err(),
+                "dangling symlink must be rejected for {access:?}"
+            );
+        }
+        assert!(resolve(&ws, "dangling_dir/new.txt", Access::Create).is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn toctou_guard_detects_symlink_swap_before_open() {
+    fn toctou_guard_detects_symlink_swap_on_open_and_parent_swap_on_atomic_write() {
         let ws_dir = TempDir::new().expect("ws");
         let outside_dir = TempDir::new().expect("outside");
         let target = ws_dir.path().join("data.txt");
@@ -912,17 +1217,30 @@ mod tests {
         let ws = Workspace::new(ws_dir.path().to_path_buf()).expect("ws");
         let safe = resolve(&ws, "data.txt", Access::Read).expect("resolve");
 
-        // Swap target with symlink after resolve()!
+        // Swap target with symlink after resolve().
         fs::remove_file(&target).expect("remove");
         std::os::unix::fs::symlink(outside_dir.path().join("secret.txt"), &target)
             .expect("symlink");
+        assert!(
+            open_verified_read(&safe).is_err(),
+            "TOCTOU symlink swap must fail"
+        );
 
-        let opened = open_verified_read(&safe);
-        assert!(opened.is_err(), "TOCTOU symlink swap must fail");
+        // Parent symlink swap before atomic_write().
+        let sub = ws_dir.path().join("sub");
+        fs::create_dir_all(&sub).expect("mkdir");
+        let safe_sub = resolve(&ws, "sub/out.txt", Access::Create).expect("resolve sub");
+        fs::remove_dir_all(&sub).expect("rm sub");
+        std::os::unix::fs::symlink(outside_dir.path(), &sub).expect("symlink sub");
+        assert!(
+            atomic_write(&safe_sub, b"evil").is_err(),
+            "parent symlink swap must fail"
+        );
+        assert!(!outside_dir.path().join("out.txt").exists());
     }
 
     #[test]
-    fn read_before_write_and_external_change_detection() {
+    fn read_before_write_and_external_change_detection_and_eviction_invariance() {
         let dir = TempDir::new().expect("tempdir");
         let file = dir.path().join("main.rs");
         fs::write(&file, "fn a() {}").expect("write");
@@ -936,9 +1254,9 @@ mod tests {
             Err(PathDenied::ReadBeforeWrite { .. })
         ));
 
-        // Record read.
+        // Record created/read.
         let fp = FileFingerprint::from_path(safe.as_path()).expect("fp");
-        ws.record_read(&safe, fp);
+        ws.record_created(&safe, fp.clone());
         assert!(ws.verify_unchanged_for_write(&safe).is_ok());
 
         // Modify externally -> must detect ExternalChange.
@@ -947,6 +1265,20 @@ mod tests {
             ws.verify_unchanged_for_write(&safe),
             Err(PathDenied::ExternalChange { .. })
         ));
+
+        // Fill past MAX_FINGERPRINTS -> original created entry is evicted cleanly
+        // (neither `fp` nor `created` remains, so ReadBeforeWrite is returned).
+        for i in 0..=MAX_FINGERPRINTS {
+            let synthetic = SafePath {
+                inner: dir.path().join(format!("f_{i}.txt")),
+                parent_canonical: Some(ws.root.clone()),
+            };
+            ws.record_read(&synthetic, fp.clone());
+        }
+        assert!(matches!(
+            ws.verify_unchanged_for_write(&safe),
+            Err(PathDenied::ReadBeforeWrite { .. })
+        ));
     }
 
     #[test]
@@ -954,7 +1286,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let ws = Workspace::new(dir.path().to_path_buf()).expect("ws");
         let safe = resolve(&ws, "nested/out.txt", Access::Create).expect("resolve");
-        atomic_write(&safe, b"atomic content\n").expect("atomic write");
+        atomic_write_in(&ws, &safe, b"atomic content\n").expect("atomic write");
         assert_eq!(
             fs::read_to_string(safe.as_path()).expect("read"),
             "atomic content\n"
@@ -968,7 +1300,6 @@ mod tests {
         let ws = Workspace::new(dir.path().to_path_buf()).expect("ws");
         let canon_root = dunce::canonicalize(dir.path()).expect("canon");
 
-        // Deterministic PRNG over 1,000 adversarial generated path strings.
         let tokens = [
             "..", ".", "/", "\\", "a.txt", "b", "c:", ":stream", "\0", "CON", " ", "~1", "file://",
             ".git", ".env",

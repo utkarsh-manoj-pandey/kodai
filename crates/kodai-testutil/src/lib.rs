@@ -117,15 +117,18 @@ impl LlmProvider for MockProvider {
             return Err(ProviderError::Cancelled);
         }
 
-        if let Ok(mut guard) = self.recorded_requests.lock() {
-            guard.push(req.clone());
-        }
+        self.recorded_requests
+            .lock()
+            .map_err(|_| ProviderError::Server {
+                message: "mock recorded_requests mutex poisoned".to_string(),
+            })?
+            .push(req.clone());
 
         let next = self
             .turns
             .lock()
             .map_err(|_| ProviderError::Server {
-                message: "mock mutex poisoned".to_string(),
+                message: "mock turns mutex poisoned".to_string(),
             })?
             .pop_front()
             .unwrap_or_else(|| MockTurn::text("No more scripted turns."));
@@ -135,21 +138,27 @@ impl LlmProvider for MockProvider {
             MockTurn::Events { events, delay } => {
                 let cancel = req.cancellation;
                 let stream = futures_util::stream::unfold(
-                    (VecDeque::from(events), delay, cancel),
-                    |(mut q, delay, cancel)| async move {
+                    (VecDeque::from(events), delay, cancel, false),
+                    |(mut q, delay, cancel, finished)| async move {
+                        if finished {
+                            return None;
+                        }
                         if cancel.is_cancelled() {
-                            return Some((Err(ProviderError::Cancelled), (q, delay, cancel)));
+                            return Some((Err(ProviderError::Cancelled), (q, delay, cancel, true)));
                         }
                         let ev = q.pop_front()?;
                         if !delay.is_zero() {
                             tokio::select! {
                                 _ = cancel.cancelled() => {
-                                    return Some((Err(ProviderError::Cancelled), (q, delay, cancel)));
+                                    return Some((
+                                        Err(ProviderError::Cancelled),
+                                        (q, delay, cancel, true),
+                                    ));
                                 }
                                 _ = tokio::time::sleep(delay) => {}
                             }
                         }
-                        Some((Ok(ev), (q, delay, cancel)))
+                        Some((Ok(ev), (q, delay, cancel, false)))
                     },
                 );
                 Ok(Box::pin(stream))
@@ -187,5 +196,39 @@ mod tests {
         let first = s.next().await.expect("first").expect("ok");
         assert_eq!(first, StreamEvent::TextDelta("hello".to_string()));
         assert_eq!(mock.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mock_provider_terminates_stream_after_cancellation() {
+        let mock = MockProvider::new(vec![MockTurn::Events {
+            events: vec![
+                StreamEvent::TextDelta("a".to_string()),
+                StreamEvent::TextDelta("b".to_string()),
+                StreamEvent::Done {
+                    reason: "stop".to_string(),
+                },
+            ],
+            delay: Duration::ZERO,
+        }]);
+        let cancel = kodai_providers::CompletionRequest::default().cancellation;
+        let mut s = mock
+            .complete(CompletionRequest {
+                messages: vec![Message::text(Role::User, "hi")],
+                cancellation: cancel.clone(),
+                ..Default::default()
+            })
+            .await
+            .expect("complete");
+
+        let first = s.next().await.expect("first").expect("ok");
+        assert_eq!(first, StreamEvent::TextDelta("a".to_string()));
+        cancel.cancel();
+
+        let second = s.next().await.expect("cancelled item");
+        assert!(matches!(second, Err(ProviderError::Cancelled)));
+        assert!(
+            s.next().await.is_none(),
+            "stream must terminate cleanly after yielding Cancelled"
+        );
     }
 }

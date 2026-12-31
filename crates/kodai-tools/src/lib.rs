@@ -6,6 +6,7 @@ pub mod builtin;
 pub mod index_tools;
 
 use std::collections::BTreeMap;
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,6 +18,10 @@ use thiserror::Error;
 
 /// Maximum bytes read from a single file by `read_file` (256 KiB).
 pub const MAX_READ_BYTES: usize = 256 * 1024;
+/// Maximum bytes accepted by `write_file` (4 MiB).
+pub const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum bytes retained per line during streaming reads (64 KiB).
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
 /// Maximum bytes returned by any tool observation before smart head/tail truncation (32 KiB).
 pub const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 /// Maximum directory entries returned by `list_dir`.
@@ -134,32 +139,147 @@ impl ToolOutput {
     }
 }
 
+/// Read a single line bounded to `max_line_bytes`, discarding any remainder up to `\n`.
+///
+/// Returns `Ok(None)` at EOF, or `Ok(Some(truncated))` when a line was read.
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_line_bytes: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
+    out.clear();
+    let mut truncated = false;
+    let mut saw_any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if !saw_any {
+                return Ok(None);
+            }
+            break;
+        }
+        saw_any = true;
+        if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
+            let chunk = &buf[..nl];
+            let space = max_line_bytes.saturating_sub(out.len());
+            let copy_len = chunk.len().min(space);
+            out.extend_from_slice(&chunk[..copy_len]);
+            if copy_len < chunk.len() {
+                truncated = true;
+            }
+            reader.consume(nl + 1);
+            break;
+        }
+        let len = buf.len();
+        let space = max_line_bytes.saturating_sub(out.len());
+        let copy_len = len.min(space);
+        out.extend_from_slice(&buf[..copy_len]);
+        if copy_len < len {
+            truncated = true;
+        }
+        reader.consume(len);
+    }
+    if !truncated && out.last() == Some(&b'\r') {
+        out.pop();
+    }
+    Ok(Some(truncated))
+}
+
+/// Decode a valid UTF-8 prefix from a truncated byte buffer.
+pub(crate) fn decode_utf8_prefix(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Ok(s),
+        Err(err) if err.error_len().is_none() => std::str::from_utf8(&bytes[..err.valid_up_to()]),
+        Err(err) => Err(err),
+    }
+}
+
 /// Smart head/tail truncation keeping beginning and end when exceeding `max_bytes`.
+///
+/// Cuts on line boundaries when feasible and guarantees `output.len() <= max_bytes`.
 #[must_use]
 pub fn cap_output_smart(input: &str, max_bytes: usize) -> (String, bool) {
     if input.len() <= max_bytes {
         return (input.to_string(), false);
     }
-    let head_budget = max_bytes / 2;
-    let tail_budget = max_bytes.saturating_sub(head_budget + 80);
-
-    let mut head_end = head_budget.min(input.len());
-    while head_end > 0 && !input.is_char_boundary(head_end) {
-        head_end -= 1;
+    if max_bytes == 0 {
+        return (String::new(), true);
     }
 
-    let mut tail_start = input.len().saturating_sub(tail_budget);
-    while tail_start < input.len() && !input.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-
-    let omitted_lines = input[head_end..tail_start].lines().count();
-    let out = format!(
-        "{}\n[... {omitted_lines} lines omitted (output capped at {max_bytes} bytes) ...]\n{}",
-        &input[..head_end],
-        &input[tail_start..]
+    // Reserve conservative room for omission marker.
+    let approx_marker = format!(
+        "\n[... {} lines omitted (output capped at {max_bytes} bytes) ...]\n",
+        input.len()
     );
-    (out, true)
+    if max_bytes <= approx_marker.len() + 2 {
+        let mut end = max_bytes.min(input.len());
+        while end > 0 && !input.is_char_boundary(end) {
+            end -= 1;
+        }
+        return (input[..end].to_string(), true);
+    }
+
+    let content_budget = max_bytes - approx_marker.len();
+    let head_budget = content_budget / 2;
+    let tail_budget = content_budget - head_budget;
+
+    let mut head_end = floor_char_boundary(input, head_budget);
+    // Prefer cutting head on a newline boundary inside the second half of head_budget.
+    if let Some(nl) = input[..head_end].rfind('\n') {
+        if nl >= head_budget / 2 {
+            head_end = nl;
+        }
+    }
+
+    let mut tail_start = ceil_char_boundary(input, input.len().saturating_sub(tail_budget));
+    // Prefer starting tail right after a newline boundary inside the first half of tail_budget.
+    if let Some(nl) = input[tail_start..].find('\n') {
+        if nl <= tail_budget / 2 && tail_start + nl < input.len() {
+            tail_start += nl + 1;
+        }
+    }
+    if tail_start < head_end {
+        tail_start = head_end;
+    }
+
+    loop {
+        let omitted_lines = input[head_end..tail_start].lines().count();
+        let marker = format!(
+            "\n[... {omitted_lines} lines omitted (output capped at {max_bytes} bytes) ...]\n"
+        );
+        let total = head_end + marker.len() + (input.len() - tail_start);
+        if total <= max_bytes {
+            let out = format!("{}{marker}{}", &input[..head_end], &input[tail_start..]);
+            return (out, true);
+        }
+        let excess = total - max_bytes;
+        if head_end >= excess {
+            head_end = floor_char_boundary(input, head_end - excess);
+        } else if tail_start + excess <= input.len() {
+            tail_start = ceil_char_boundary(input, tail_start + excess);
+        } else {
+            return (
+                input[..floor_char_boundary(input, max_bytes)].to_string(),
+                true,
+            );
+        }
+    }
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
 }
 
 /// Tool execution and validation errors.
@@ -263,20 +383,168 @@ impl ToolRegistry {
         self.tools.keys().cloned().collect()
     }
 
-    /// Validate `args` against the tool's JSON Schema (`required`, `properties`, `additionalProperties`).
+    /// Validate `args` against the tool's JSON Schema (recursive objects, arrays, bounds, `oneOf`/`anyOf`).
     pub fn validate_args(spec: &ToolSpec, args: &serde_json::Value) -> Result<(), ToolError> {
-        let obj = args.as_object().ok_or_else(|| ToolError::InvalidArgs {
-            message: format!("expected JSON object for tool '{}'", spec.name),
-        })?;
+        if !args.is_object() {
+            return Err(ToolError::InvalidArgs {
+                message: format!("expected JSON object for tool '{}'", spec.name),
+            });
+        }
+        validate_value(&spec.name, "", &spec.parameters, args)
+    }
+}
 
-        if let Some(required) = spec.parameters.get("required").and_then(|v| v.as_array()) {
+fn validate_value(
+    tool_name: &str,
+    path: &str,
+    schema: &serde_json::Value,
+    val: &serde_json::Value,
+) -> Result<(), ToolError> {
+    let field_label = if path.is_empty() { "root" } else { path };
+
+    if let Some(one_of) = schema.get("oneOf").and_then(|v| v.as_array()) {
+        let matches = one_of
+            .iter()
+            .filter(|branch| validate_value(tool_name, path, branch, val).is_ok())
+            .count();
+        if matches != 1 {
+            return Err(ToolError::InvalidArgs {
+                message: format!(
+                    "field '{field_label}' for tool '{tool_name}' matched {matches} `oneOf` variants (expected 1)"
+                ),
+            });
+        }
+    }
+
+    if let Some(any_of) = schema.get("anyOf").and_then(|v| v.as_array()) {
+        let matched = any_of
+            .iter()
+            .any(|branch| validate_value(tool_name, path, branch, val).is_ok());
+        if !matched {
+            return Err(ToolError::InvalidArgs {
+                message: format!(
+                    "field '{field_label}' for tool '{tool_name}' did not match any `anyOf` variant"
+                ),
+            });
+        }
+    }
+
+    if let Some(expected_const) = schema.get("const") {
+        if val != expected_const {
+            return Err(ToolError::InvalidArgs {
+                message: format!(
+                    "field '{field_label}' expected constant {expected_const}, got {val}"
+                ),
+            });
+        }
+    }
+
+    if let Some(expected_type) = schema.get("type").and_then(|v| v.as_str()) {
+        let ok = match expected_type {
+            "string" => val.is_string(),
+            "integer" => val.as_i64().is_some() || val.as_u64().is_some(),
+            "number" => val.is_number(),
+            "boolean" => val.is_boolean(),
+            "array" => val.is_array(),
+            "object" => val.is_object(),
+            "null" => val.is_null(),
+            _ => true,
+        };
+        if !ok {
+            return Err(ToolError::InvalidArgs {
+                message: format!(
+                    "field '{field_label}' expected type '{expected_type}', got {val}"
+                ),
+            });
+        }
+    }
+
+    if let Some(enum_vals) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !enum_vals.contains(val) {
+            return Err(ToolError::InvalidArgs {
+                message: format!(
+                    "field '{field_label}' value {val} is not one of allowed values {enum_vals:?}"
+                ),
+            });
+        }
+    }
+
+    if let Some(s) = val.as_str() {
+        let char_len = s.chars().count();
+        if let Some(min_len) = schema.get("minLength").and_then(|v| v.as_u64()) {
+            if (char_len as u64) < min_len {
+                return Err(ToolError::InvalidArgs {
+                    message: format!(
+                        "field '{field_label}' length ({char_len}) must be >= {min_len}"
+                    ),
+                });
+            }
+        }
+        if let Some(max_len) = schema.get("maxLength").and_then(|v| v.as_u64()) {
+            if (char_len as u64) > max_len {
+                return Err(ToolError::InvalidArgs {
+                    message: format!(
+                        "field '{field_label}' length ({char_len}) must be <= {max_len}"
+                    ),
+                });
+            }
+        }
+    }
+
+    if let Some(num) = val.as_number() {
+        if let Some(min_num) = schema.get("minimum").and_then(|v| v.as_number()) {
+            if cmp_json_numbers(num, min_num) == std::cmp::Ordering::Less {
+                return Err(ToolError::InvalidArgs {
+                    message: format!("field '{field_label}' ({num}) must be >= {min_num}"),
+                });
+            }
+        }
+        if let Some(max_num) = schema.get("maximum").and_then(|v| v.as_number()) {
+            if cmp_json_numbers(num, max_num) == std::cmp::Ordering::Greater {
+                return Err(ToolError::InvalidArgs {
+                    message: format!("field '{field_label}' ({num}) must be <= {max_num}"),
+                });
+            }
+        }
+    }
+
+    if let Some(arr) = val.as_array() {
+        if let Some(min_items) = schema.get("minItems").and_then(|v| v.as_u64()) {
+            if (arr.len() as u64) < min_items {
+                return Err(ToolError::InvalidArgs {
+                    message: format!(
+                        "array field '{field_label}' length ({}) must be >= {min_items}",
+                        arr.len()
+                    ),
+                });
+            }
+        }
+        if let Some(max_items) = schema.get("maxItems").and_then(|v| v.as_u64()) {
+            if (arr.len() as u64) > max_items {
+                return Err(ToolError::InvalidArgs {
+                    message: format!(
+                        "array field '{field_label}' length ({}) must be <= {max_items}",
+                        arr.len()
+                    ),
+                });
+            }
+        }
+        if let Some(item_schema) = schema.get("items") {
+            for (idx, elem) in arr.iter().enumerate() {
+                let item_path = format!("{field_label}[{idx}]");
+                validate_value(tool_name, &item_path, item_schema, elem)?;
+            }
+        }
+    }
+
+    if let Some(obj) = val.as_object() {
+        if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
             for req in required {
                 if let Some(field) = req.as_str() {
                     if !obj.contains_key(field) {
                         return Err(ToolError::InvalidArgs {
                             message: format!(
-                                "missing required field '{field}' for tool '{}'",
-                                spec.name
+                                "missing required field '{field}' for tool '{tool_name}'"
                             ),
                         });
                     }
@@ -284,99 +552,62 @@ impl ToolRegistry {
             }
         }
 
-        let props = spec
-            .parameters
-            .get("properties")
-            .and_then(|v| v.as_object());
-        let disallow_extra = spec
-            .parameters
-            .get("additionalProperties")
-            .and_then(|v| v.as_bool())
-            == Some(false);
+        let props = schema.get("properties").and_then(|v| v.as_object());
+        let disallow_extra =
+            schema.get("additionalProperties").and_then(|v| v.as_bool()) == Some(false);
 
         if let Some(props_map) = props {
-            for (k, val) in obj {
-                let Some(schema) = props_map.get(k) else {
+            for (k, child_val) in obj {
+                let Some(child_schema) = props_map.get(k) else {
                     if disallow_extra {
                         return Err(ToolError::InvalidArgs {
                             message: format!(
-                                "unknown field '{k}' for tool '{}' (allowed: {})",
-                                spec.name,
+                                "unknown field '{k}' for tool '{tool_name}' (allowed: {})",
                                 props_map.keys().cloned().collect::<Vec<_>>().join(", ")
                             ),
                         });
                     }
                     continue;
                 };
-                if let Some(expected_type) = schema.get("type").and_then(|v| v.as_str()) {
-                    let ok = match expected_type {
-                        "string" => val.is_string(),
-                        "integer" => val.as_i64().is_some() || val.as_u64().is_some(),
-                        "boolean" => val.is_boolean(),
-                        "array" => val.is_array(),
-                        "object" => val.is_object(),
-                        _ => true,
-                    };
-                    if !ok {
-                        return Err(ToolError::InvalidArgs {
-                            message: format!(
-                                "field '{k}' expected type '{expected_type}', got {val}"
-                            ),
-                        });
-                    }
-                }
-                if let Some(enum_vals) = schema.get("enum").and_then(|v| v.as_array()) {
-                    if !enum_vals.contains(val) {
-                        return Err(ToolError::InvalidArgs {
-                            message: format!(
-                                "field '{k}' value {val} is not one of allowed values {enum_vals:?}"
-                            ),
-                        });
-                    }
-                }
-                if let Some(n) = val.as_i64() {
-                    if let Some(min) = schema.get("minimum").and_then(|v| v.as_i64()) {
-                        if n < min {
-                            return Err(ToolError::InvalidArgs {
-                                message: format!("field '{k}' ({n}) must be >= {min}"),
-                            });
-                        }
-                    }
-                    if let Some(max) = schema.get("maximum").and_then(|v| v.as_i64()) {
-                        if n > max {
-                            return Err(ToolError::InvalidArgs {
-                                message: format!("field '{k}' ({n}) must be <= {max}"),
-                            });
-                        }
-                    }
-                }
-                if let (Some(arr), Some(item_type)) = (
-                    val.as_array(),
-                    schema
-                        .get("items")
-                        .and_then(|i| i.get("type"))
-                        .and_then(|t| t.as_str()),
-                ) {
-                    for elem in arr {
-                        let item_ok = match item_type {
-                            "string" => elem.is_string(),
-                            "integer" => elem.as_i64().is_some() || elem.as_u64().is_some(),
-                            "boolean" => elem.is_boolean(),
-                            "object" => elem.is_object(),
-                            _ => true,
-                        };
-                        if !item_ok {
-                            return Err(ToolError::InvalidArgs {
-                                message: format!(
-                                    "array field '{k}' element {elem} expected type '{item_type}'"
-                                ),
-                            });
-                        }
-                    }
-                }
+                let child_path = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                validate_value(tool_name, &child_path, child_schema, child_val)?;
             }
+        } else if disallow_extra && !obj.is_empty() {
+            return Err(ToolError::InvalidArgs {
+                message: format!("field '{field_label}' does not allow additional properties"),
+            });
         }
-
-        Ok(())
     }
+
+    Ok(())
+}
+
+fn cmp_json_numbers(a: &serde_json::Number, b: &serde_json::Number) -> std::cmp::Ordering {
+    if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+        return ai.cmp(&bi);
+    }
+    if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+        return au.cmp(&bu);
+    }
+    if let (Some(ai), Some(bu)) = (a.as_i64(), b.as_u64()) {
+        return if ai < 0 {
+            std::cmp::Ordering::Less
+        } else {
+            (ai as u64).cmp(&bu)
+        };
+    }
+    if let (Some(au), Some(bi)) = (a.as_u64(), b.as_i64()) {
+        return if bi < 0 {
+            std::cmp::Ordering::Greater
+        } else {
+            au.cmp(&(bi as u64))
+        };
+    }
+    let af = a.as_f64().unwrap_or(0.0);
+    let bf = b.as_f64().unwrap_or(0.0);
+    af.partial_cmp(&bf).unwrap_or(std::cmp::Ordering::Equal)
 }

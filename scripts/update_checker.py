@@ -3,7 +3,7 @@
 
 Reads the specification in `instructions/README/`, inspects the current
 repository state (crates, lints, safety rules, tests, git status), and
-regenerates `CHECKER.md` while preserving the milestone/update history log.
+regenerates `CHECKER.md` atomically while preserving the update history log.
 
 Usage:
     python3 scripts/update_checker.py
@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +48,16 @@ EXPECTED_CRATES = [
     "kodai-testutil",
 ]
 
-UNSAFE_ALLOWLIST_CRATES = {"kodai-sandbox", "kodai-engine"}
+UNSAFE_ALLOWLIST_CRATES = {"kodai-sandbox"}
+UNSAFE_ALLOWLIST_FILES = {"crates/kodai-sandbox/src/process_tree.rs"}
+
+# Match markdown table cell separator `|` not preceded by an odd number of backslashes.
+ESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+TEST_ATTR_RE = re.compile(r"#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
+BANNED_TELEMETRY_RE = re.compile(
+    r'\b(sentry|posthog|segment-analytics|google-analytics|mixpanel|amplitude|opentelemetry)\b',
+    re.IGNORECASE,
+)
 
 
 def run_cmd(cmd: list[str], cwd: Path = ROOT, timeout: int = 120) -> tuple[int, str]:
@@ -83,6 +92,15 @@ def get_git_info() -> dict[str, str]:
     }
 
 
+def _split_md_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith("\\|"):
+        stripped = stripped[:-1]
+    return [cell.replace("\\|", "|").strip() for cell in ESCAPED_PIPE_RE.split(stripped)]
+
+
 def parse_progress_md() -> tuple[str, list[dict[str, str]], list[dict[str, str]]]:
     """Parse current milestone, milestone table, and originals table from PROGRESS.md."""
     if not PROGRESS_FILE.exists():
@@ -110,7 +128,7 @@ def parse_progress_md() -> tuple[str, list[dict[str, str]], list[dict[str, str]]
             continue
 
         if line.startswith("|") and not line.startswith("|---") and not line.startswith("| ID"):
-            parts = [p.strip() for p in line.strip().strip("|").split("|")]
+            parts = _split_md_row(line)
             if section == "milestones" and len(parts) >= 5:
                 milestones.append(
                     {
@@ -134,6 +152,72 @@ def parse_progress_md() -> tuple[str, list[dict[str, str]], list[dict[str, str]]
     return current, milestones, originals
 
 
+def _strip_comments_and_strings(source: str) -> list[tuple[int, str]]:
+    """Strip Rust `//` and `/* */` comments and string literals while keeping line numbers."""
+    out_lines: list[list[str]] = [[]]
+    i = 0
+    n = len(source)
+    block_depth = 0
+    line_comment = False
+    in_string = False
+    escaped = False
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if line_comment:
+            if ch == "\n":
+                line_comment = False
+                out_lines.append([])
+            i += 1
+            continue
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+                continue
+            if ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+                continue
+            if ch == "\n":
+                out_lines.append([])
+            i += 1
+            continue
+        if in_string:
+            if ch == "\n":
+                out_lines.append([])
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == '"':
+            in_string = True
+            out_lines[-1].append('""')
+            i += 1
+            continue
+        if ch == "\n":
+            out_lines.append([])
+            i += 1
+            continue
+        out_lines[-1].append(ch)
+        i += 1
+
+    return [(idx + 1, "".join(chars)) for idx, chars in enumerate(out_lines)]
+
+
 def check_crates() -> tuple[bool, str]:
     """Verify all 19 crates from 22_repo_layout.md exist."""
     crates_dir = ROOT / "crates"
@@ -147,65 +231,80 @@ def check_crates() -> tuple[bool, str]:
 
 
 def check_unsafe_policy() -> tuple[bool, str]:
-    """Verify #![forbid(unsafe_code)] in crates (deny in sandbox/engine)."""
+    """Verify `#![forbid(unsafe_code)]` across crates and scan all `src/**/*.rs` for unsafe."""
     crates_dir = ROOT / "crates"
     if not crates_dir.is_dir():
         return False, "crates/ directory not created yet"
 
-    violations = []
+    violations: list[str] = []
     checked = 0
     for crate in EXPECTED_CRATES:
         lib_rs = crates_dir / crate / "src" / "lib.rs"
         if not lib_rs.is_file():
             continue
         checked += 1
-        content = lib_rs.read_text(encoding="utf-8")
+        code = "\n".join(line for _, line in _strip_comments_and_strings(lib_rs.read_text(encoding="utf-8")))
         if crate in UNSAFE_ALLOWLIST_CRATES:
-            if "#![deny(unsafe_code)]" not in content and "#![forbid(unsafe_code)]" not in content:
+            if "#![deny(unsafe_code)]" not in code and "#![forbid(unsafe_code)]" not in code:
                 violations.append(f"{crate}: missing #![deny(unsafe_code)]")
         else:
-            if "#![forbid(unsafe_code)]" not in content:
+            if "#![forbid(unsafe_code)]" not in code:
                 violations.append(f"{crate}: missing #![forbid(unsafe_code)]")
+
+        for rs_file in (crates_dir / crate / "src").rglob("*.rs"):
+            rel = rs_file.relative_to(ROOT).as_posix()
+            if rel in UNSAFE_ALLOWLIST_FILES:
+                continue
+            cleaned = "\n".join(line for _, line in _strip_comments_and_strings(rs_file.read_text(encoding="utf-8")))
+            if "#![allow(unsafe_code)]" in cleaned or "#[allow(unsafe_code)]" in cleaned:
+                violations.append(f"{rel}: unexpected allow(unsafe_code)")
+            if re.search(r"\bunsafe\s*(\{|fn\b|impl\b|trait\b)", cleaned):
+                violations.append(f"{rel}: unsafe block/item outside allowlist")
 
     if checked == 0:
         return False, "No crate lib.rs files found yet"
     if violations:
-        return False, f"{len(violations)} violation(s): {'; '.join(violations[:3])}"
-    return True, f"Verified across {checked} crate(s)"
+        return False, f"{len(violations)} violation(s): {'; '.join(violations[:4])}"
+    return True, f"Verified across {checked} crate(s) (all src/**/*.rs scanned)"
 
 
 def check_unwrap_policy() -> tuple[bool, str]:
-    """Scan non-test Rust source files for .unwrap() calls (tracking #[cfg(test)] block braces)."""
+    """Scan non-test Rust source files for .unwrap() calls (handling comments, strings, and brace-less #[cfg(test)])."""
     crates_dir = ROOT / "crates"
     if not crates_dir.is_dir():
         return False, "crates/ directory not created yet"
 
-    hits = []
+    hits: list[str] = []
     for rs_file in crates_dir.rglob("*.rs"):
         rel = rs_file.relative_to(ROOT).as_posix()
         if "/tests/" in rel or rel.endswith("_test.rs"):
             continue
-        lines = rs_file.read_text(encoding="utf-8").splitlines()
+        lines = _strip_comments_and_strings(rs_file.read_text(encoding="utf-8"))
         pending_cfg_test = False
         test_brace_depth: int | None = None
-        for idx, line in enumerate(lines, start=1):
-            stripped = line.strip()
-            if stripped.startswith("//"):
-                continue
-            code = line.split("//", 1)[0]
+        for idx, code in lines:
+            stripped = code.strip()
             if test_brace_depth is None:
-                if stripped.startswith("#[cfg(test)]"):
+                if TEST_ATTR_RE.search(stripped):
                     pending_cfg_test = True
-                    if "{" in code:
-                        test_brace_depth = code.count("{") - code.count("}")
-                        pending_cfg_test = False
-                    continue
-                if pending_cfg_test:
                     if "{" in code:
                         test_brace_depth = code.count("{") - code.count("}")
                         pending_cfg_test = False
                         if test_brace_depth <= 0:
                             test_brace_depth = None
+                    elif stripped.endswith(";") and not stripped.startswith("#["):
+                        pending_cfg_test = False
+                    continue
+                if pending_cfg_test:
+                    if stripped.startswith("#["):
+                        continue
+                    if "{" in code:
+                        test_brace_depth = code.count("{") - code.count("}")
+                        pending_cfg_test = False
+                        if test_brace_depth <= 0:
+                            test_brace_depth = None
+                    elif ";" in code:
+                        pending_cfg_test = False
                     continue
                 if ".unwrap(" in code:
                     hits.append(f"{rel}:{idx}")
@@ -230,8 +329,7 @@ def check_paths_abstraction() -> tuple[bool, str]:
         rel = rs_file.relative_to(ROOT).as_posix()
         if rel == "crates/kodai-core/src/paths.rs":
             continue
-        for line in rs_file.read_text(encoding="utf-8").splitlines():
-            code = line.split("//", 1)[0]
+        for _, code in _strip_comments_and_strings(rs_file.read_text(encoding="utf-8")):
             if "directories::" in code or "dirs::" in code or "dirs_next::" in code:
                 violations.append(rel)
                 break
@@ -242,27 +340,38 @@ def check_paths_abstraction() -> tuple[bool, str]:
 
 
 def check_no_telemetry() -> tuple[bool, str]:
-    """Verify MIT LICENSE exists and no obvious telemetry crate/endpoint is referenced."""
+    """Verify MIT LICENSE exists and no banned telemetry crate is declared in any Cargo.toml or code."""
     if not (ROOT / "LICENSE").exists():
         return False, "LICENSE file missing"
-    banned = ["sentry::", "posthog", "segment.io", "google-analytics", "mixpanel", "amplitude"]
     hits = []
-    cargo_toml = ROOT / "Cargo.toml"
-    if cargo_toml.exists():
-        text = cargo_toml.read_text(encoding="utf-8").lower()
-        for pat in banned:
-            if pat in text:
-                hits.append(f"Cargo.toml:{pat}")
+    manifests = [ROOT / "Cargo.toml"]
     crates_dir = ROOT / "crates"
     if crates_dir.is_dir():
+        manifests.extend(sorted(crates_dir.glob("*/Cargo.toml")))
+    fuzz_manifest = ROOT / "fuzz" / "Cargo.toml"
+    if fuzz_manifest.is_file():
+        manifests.append(fuzz_manifest)
+
+    for mf in manifests:
+        if not mf.is_file():
+            continue
+        rel = mf.relative_to(ROOT).as_posix()
+        for line_no, raw in enumerate(mf.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = raw.split("#", 1)[0]
+            m = BANNED_TELEMETRY_RE.search(stripped)
+            if m:
+                hits.append(f"{rel}:{line_no}:{m.group(1)}")
+
+    if crates_dir.is_dir():
         for rs_file in crates_dir.rglob("*.rs"):
-            lower = rs_file.read_text(encoding="utf-8").lower()
-            for pat in banned:
-                if pat in lower:
-                    hits.append(f"{rs_file.relative_to(ROOT).as_posix()}:{pat}")
+            rel = rs_file.relative_to(ROOT).as_posix()
+            for line_no, code in _strip_comments_and_strings(rs_file.read_text(encoding="utf-8")):
+                if "sentry::" in code or "posthog" in code.lower() or "opentelemetry" in code.lower():
+                    hits.append(f"{rel}:{line_no}")
+
     if hits:
         return False, f"Potential telemetry reference(s): {', '.join(hits[:5])}"
-    return True, "MIT LICENSE present; 0 banned telemetry references in Cargo.toml/crates"
+    return True, f"MIT LICENSE present; 0 telemetry crate/API hits across {len(manifests)} manifests"
 
 
 def check_repo_files() -> tuple[bool, str]:
@@ -275,6 +384,10 @@ def check_repo_files() -> tuple[bool, str]:
         "CONTRIBUTING.md",
         "SECURITY.md",
         "CODE_OF_CONDUCT.md",
+        "AGENTS.md",
+        "rustfmt.toml",
+        "clippy.toml",
+        "docs/UNSAFE_REGISTRY.md",
         ".gitignore",
         ".gitattributes",
         "deny.toml",
@@ -346,7 +459,7 @@ def render_checker_md(
     done_count = done_full + done_gaps
     total_m = len(milestones) or 14
     orig_done = sum(1 for o in originals if o["status"].startswith("DONE"))
-    total_o = len(originals) or 25
+    total_o = len(originals) or 26
 
     if note:
         safe_note = note.replace("|", "\\|").strip()
@@ -440,6 +553,16 @@ def render_checker_md(
     return "\n".join(lines)
 
 
+def write_atomic(path: Path, content: str) -> None:
+    """Write text atomically using a temporary file in the same directory."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".checker.", suffix=".tmp", delete=False
+    ) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+    tmp_path.replace(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Update CHECKER.md against instructions/README.")
     parser.add_argument("--note", help="Short summary of the update or milestone completed.")
@@ -465,7 +588,6 @@ def main() -> int:
     ok, detail = check_paths_abstraction()
     checks.append(("No `dirs::`/`directories::` outside `Paths`", "M00_workspace_and_ci.md", ok, detail))
 
-    # Motto / static invariants
     ok, detail = check_no_telemetry()
     checks.append(("MIT License & No Telemetry", "00_START_HERE.md §1", ok, detail))
 
@@ -484,9 +606,11 @@ def main() -> int:
         history_rows=history_rows,
         note=args.note,
     )
-    CHECKER_FILE.write_text(content, encoding="utf-8")
-    print(f"Updated {CHECKER_FILE} (milestone: {current_milestone})")
-    return 0
+    write_atomic(CHECKER_FILE, content)
+    all_ok = all(passed for _, _, passed, _ in checks)
+    status = "PASS" if all_ok else "FAIL"
+    print(f"Updated {CHECKER_FILE} (milestone: {current_milestone}, status: {status})")
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

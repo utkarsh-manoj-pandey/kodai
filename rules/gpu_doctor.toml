@@ -3,7 +3,7 @@
 
 [[rule]]
 id = "vulkan_missing"
-signatures = ["no Vulkan", "vkEnumeratePhysicalDevices", "ERROR_INITIALIZATION_FAILED"]
+signatures = ["no Vulkan", "vkEnumeratePhysicalDevices", "ERROR_INITIALIZATION_FAILED", "Vulkan: failed to initialize"]
 cause = "Missing or outdated Vulkan driver or ICD."
 linux_fix = "Install your GPU's Vulkan driver (mesa-vulkan-drivers for AMD/Intel, NVIDIA proprietary driver for NVIDIA) and vulkan-tools; verify with `vulkaninfo --summary`."
 windows_fix = "Update the GPU driver from your vendor's official site."
@@ -12,13 +12,36 @@ default_fix = "Install or update a working Vulkan driver, or switch to CPU (`kod
 
 [[rule]]
 id = "cuda_driver_insufficient"
-signatures = ["CUDA driver version is insufficient", "cudart"]
+signatures = [
+    "CUDA driver version is insufficient",
+    "libcudart",
+    "cudart64_",
+    "cudart not found",
+    "cannot open shared object file: libcudart",
+    "cuda runtime error",
+]
 cause = "NVIDIA driver is too old or CUDA runtime libraries are missing."
 default_fix = "Update the NVIDIA driver, install the matching CUDA runtime libraries, or switch to Vulkan (`kodai engine use vulkan`)."
 
 [[rule]]
 id = "vram_oom"
-signatures = ["out of memory", "cudaMalloc failed", "ErrorOutOfDeviceMemory", "ggml_vulkan: out of memory"]
+signatures = [
+    "out of memory",
+    "cudaMalloc failed",
+    "ErrorOutOfDeviceMemory",
+    "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+    "VK_ERROR_OUT_OF_HOST_MEMORY",
+    "ggml_vulkan: out of memory",
+    "ggml_metal: out of memory",
+    "ggml_opencl: out of memory",
+    "Metal: out of memory",
+    "kIOGPUCommandBufferCallbackErrorOutOfMemory",
+    "HIP error: out of memory",
+    "hipErrorOutOfMemory",
+    "CL_OUT_OF_DEVICE_MEMORY",
+    "CL_MEM_OBJECT_ALLOCATION_FAILURE",
+    "insufficient memory",
+]
 cause = "Insufficient VRAM for the model weights and KV cache."
 default_fix = "Lower GPU layers (`engine.gpu_layers`), reduce context size (`engine.context_size`), use a smaller quant, or quantize the KV cache (`engine.kv_cache_type = \"q8_0\"`)."
 
@@ -30,13 +53,30 @@ default_fix = "Use the Vulkan backend instead (`kodai engine use vulkan`)."
 
 [[rule]]
 id = "rocm_runtime_missing"
-signatures = ["libamdhip64", "hipblas"]
+signatures = [
+    "libamdhip64.so",
+    "cannot load libamdhip64",
+    "amdhip64_6.dll",
+    "libhipblas.so",
+    "hipblas not found",
+    "error loading hipblas",
+]
 cause = "ROCm runtime libraries are missing."
 default_fix = "Install ROCm runtime packages for your distro, or use Vulkan (`kodai engine use vulkan`)."
 
 [[rule]]
 id = "sycl_runtime_missing"
-signatures = ["sycl", "level_zero"]
+signatures = [
+    "libsycl.so",
+    "sycl runtime",
+    "no sycl devices",
+    "sycl error",
+    "failed to load sycl",
+    "libze_loader",
+    "level_zero not found",
+    "zeInit failed",
+    "level zero driver",
+]
 cause = "Intel oneAPI / Level Zero runtime is missing."
 default_fix = "Install the Intel GPU compute / oneAPI runtime, or use Vulkan (`kodai engine use vulkan`)."
 
@@ -66,6 +106,6 @@ default_fix = "Install a real GPU driver or use the CPU backend (`kodai engine u
 
 [[rule]]
 id = "device_reset_tdr"
-signatures = ["TDR", "VK_ERROR_DEVICE_LOST", "device lost"]
+signatures = ["TDR reset", "TDR timeout", "VIDEO_TDR_FAILURE", "driver watchdog", "VK_ERROR_DEVICE_LOST", "device lost", "GPU reset"]
 cause = "GPU thermal reset or driver watchdog timeout (TDR)."
 default_fix = "Lower GPU layers/batch size and update the GPU driver; Kodai will fail over automatically."

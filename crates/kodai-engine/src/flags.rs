@@ -2,9 +2,12 @@
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
+use std::time::Duration;
+
+use tracing::warn;
 
 use crate::error::EngineError;
+use crate::hardware::run_cmd_bounded_timeout;
 
 /// Canonical engine launch parameters translated by [`EngineFlags`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +19,9 @@ pub struct EngineParams {
     /// Listen port.
     pub port: u16,
     /// Per-launch random API key (used when `api_key_file` is `None`).
+    ///
+    /// Warning: passing the key via argv (`--api-key`) can expose it in process listings
+    /// (`/proc/<pid>/cmdline`). Prefer `api_key_file` (`--api-key-file`).
     pub api_key: String,
     /// Optional path to a `0600` file containing the API key (`--api-key-file`),
     /// avoiding exposing secrets in process argv (`/proc/<pid>/cmdline`).
@@ -32,7 +38,7 @@ pub struct EngineParams {
     pub batch_size: Option<u32>,
     /// Explicit `--device` argument (e.g. `"none"` for CPU-only).
     pub device: Option<String>,
-    /// Model load mode (`auto`, `mmap`, `mlock`).
+    /// Model load mode (`auto`, `mmap`, `mlock`, `none`, `mmap+mlock`).
     pub load_mode: Option<String>,
     /// Enable prompt prefix caching (`--cache-prompt` / `--no-cache-prompt`).
     pub cache_prompt: bool,
@@ -95,8 +101,11 @@ pub const REQUIRED_HELP_FLAGS: &[&str] = &[
     "--list-devices",
     "--load-mode",
     "--cache-prompt",
+    "--no-cache-prompt",
     "--slot-save-path",
+    "--slots",
     "--jinja",
+    "--no-jinja",
     "--parallel",
     "--offline",
     "--no-webui",
@@ -120,6 +129,11 @@ impl EngineFlags {
             args.push("--api-key-file".to_string());
             args.push(key_file.to_string_lossy().into_owned());
         } else {
+            if !params.api_key.is_empty() {
+                warn!(
+                    "passing llama-server API key via argv `--api-key`; prefer `api_key_file` (`--api-key-file`) to avoid exposing secrets in process listings"
+                );
+            }
             args.push("--api-key".to_string());
             args.push(params.api_key.clone());
         }
@@ -202,25 +216,29 @@ impl EngineFlags {
         args
     }
 
-    /// Check `<binary> --help` output for every flag required by [`EngineFlags`].
+    /// Check `<binary> --help` output for every flag required by [`EngineFlags`]
+    /// using token-boundary matching so `--cache-type-k-draft` does not satisfy `--cache-type-k`.
     #[must_use]
     pub fn missing_flags_in_help(help_output: &str) -> Vec<String> {
         REQUIRED_HELP_FLAGS
             .iter()
-            .filter(|flag| !help_output.contains(**flag))
+            .filter(|flag| !contains_flag_token(help_output, flag))
             .map(|flag| (*flag).to_string())
             .collect()
     }
 
-    /// Execute `<binary> --help` and detect any flag drift against the pinned flag table.
+    /// Execute `<binary> --help` (bounded timeout & output) and detect flag drift.
     pub fn verify_help(binary: &Path) -> Result<Vec<String>, EngineError> {
-        let out = Command::new(binary)
-            .arg("--help")
-            .output()
-            .map_err(|source| EngineError::Io {
-                op: "run engine --help",
-                source,
-            })?;
+        let out = run_cmd_bounded_timeout(
+            binary,
+            &["--help"],
+            Duration::from_secs(10),
+            2 * 1024 * 1024,
+        )
+        .map_err(|source| EngineError::Io {
+            op: "run engine --help",
+            source,
+        })?;
         let combined = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
@@ -238,6 +256,34 @@ impl EngineFlags {
             .map(|s| (*s).to_string())
             .collect())
     }
+}
+
+fn contains_flag_token(haystack: &str, flag: &str) -> bool {
+    let mut start = 0_usize;
+    while let Some(rel) = haystack[start..].find(flag) {
+        let idx = start + rel;
+        let end = idx + flag.len();
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_flag_char(c));
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_flag_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+        while start < haystack.len() && !haystack.is_char_boundary(start) {
+            start += 1;
+        }
+    }
+    false
+}
+
+const fn is_flag_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
 
 #[cfg(test)]
@@ -258,6 +304,21 @@ mod tests {
         assert!(argv.windows(2).any(|w| w == ["--device", "none"]));
         assert!(argv.contains(&"--offline".to_string()));
         assert!(argv.contains(&"--no-webui".to_string()));
+    }
+
+    #[test]
+    fn missing_flags_uses_token_boundaries() {
+        let partial = REQUIRED_HELP_FLAGS
+            .iter()
+            .filter(|f| **f != "--cache-type-k")
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let with_draft = format!("{partial} --cache-type-k-draft");
+        assert_eq!(
+            EngineFlags::missing_flags_in_help(&with_draft),
+            vec!["--cache-type-k".to_string()]
+        );
     }
 
     #[test]

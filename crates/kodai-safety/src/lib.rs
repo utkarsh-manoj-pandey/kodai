@@ -15,8 +15,8 @@ pub use cmdparse::{
 };
 pub use limits::{Budget, BudgetExceeded, BudgetUsage, KillSwitch, LoopDetector};
 pub use paths::{
-    atomic_write, open_verified_read, resolve, Access, FileFingerprint, PathDenied, ProtectedPaths,
-    SafePath, Workspace,
+    atomic_write, atomic_write_in, open_verified_read, resolve, Access, FileFingerprint,
+    PathDenied, ProtectedPaths, SafePath, Workspace,
 };
 pub use permissions::{
     decide, load_project_approvals, save_project_approval, ActionRequest, AutonomyMode, Decision,

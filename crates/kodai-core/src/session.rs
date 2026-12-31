@@ -1,13 +1,18 @@
 //! Simple JSON session persistence under `<data>/sessions/`.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kodai_providers::Message;
+use kodai_safety::redact_secrets;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Maximum serialized session file size loaded into memory (16 MiB).
+const MAX_SESSION_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Monotonic counter preventing session ID collisions within the same second/PID.
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -69,35 +74,69 @@ impl SessionStore {
         format!("sess-{ts}-{}-{seq}", std::process::id())
     }
 
-    /// Save or overwrite a session record atomically (with ID validation and `0600` permissions).
+    /// Save or overwrite a session record atomically (validated ID, redacted secrets, `0600` mode, `sync_all`).
     pub fn save(&self, record: &SessionRecord) -> Result<(), SessionError> {
         validate_session_id(&record.id)?;
         fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join(format!("{}.json", record.id));
-        let tmp = self.dir.join(format!(".{}.json.tmp", record.id));
-        let json = serde_json::to_string_pretty(record)?;
-        fs::write(&tmp, json)?;
+        let mut sanitized = record.clone();
+        sanitized.goal = redact_secrets(&sanitized.goal);
+        for msg in &mut sanitized.messages {
+            msg.content = redact_secrets(&msg.content);
+        }
+        let path = self.dir.join(format!("{}.json", sanitized.id));
+        let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir.join(format!(
+            ".{}.{}-{seq}.json.tmp",
+            sanitized.id,
+            std::process::id()
+        ));
+        let json = serde_json::to_string_pretty(&sanitized)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-        fs::rename(&tmp, &path)?;
+        let mut file = opts.open(&tmp)?;
+        if let Err(err) = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        drop(file);
+        if let Err(err) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 
-    /// Load a session by validated ID.
+    /// Load a session by validated ID with a strict file-size cap.
     pub fn load(&self, id: &str) -> Result<SessionRecord, SessionError> {
         validate_session_id(id)?;
         let path = self.dir.join(format!("{id}.json"));
-        if !path.exists() {
-            return Err(SessionError::NotFound(id.to_string()));
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SessionError::NotFound(id.to_string()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut raw = String::new();
+        file.take(MAX_SESSION_FILE_BYTES + 1)
+            .read_to_string(&mut raw)?;
+        if raw.len() as u64 > MAX_SESSION_FILE_BYTES {
+            return Err(SessionError::Io(std::io::Error::other(format!(
+                "session '{id}' exceeds {MAX_SESSION_FILE_BYTES} bytes"
+            ))));
         }
-        let raw = fs::read_to_string(path)?;
         Ok(serde_json::from_str(&raw)?)
     }
 
-    /// List all saved sessions, newest first.
+    /// List saved sessions, newest first (bounded per-file read).
     pub fn list(&self) -> Result<Vec<SessionRecord>, SessionError> {
         if !self.dir.exists() {
             return Ok(Vec::new());
@@ -106,9 +145,17 @@ impl SessionStore {
         for entry in fs::read_dir(&self.dir)?.flatten() {
             let p = entry.path();
             if p.extension().and_then(|s| s.to_str()) == Some("json") {
-                if let Ok(raw) = fs::read_to_string(&p) {
-                    if let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) {
-                        out.push(rec);
+                if let Ok(file) = File::open(&p) {
+                    let mut raw = String::new();
+                    if file
+                        .take(MAX_SESSION_FILE_BYTES + 1)
+                        .read_to_string(&mut raw)
+                        .is_ok()
+                        && raw.len() as u64 <= MAX_SESSION_FILE_BYTES
+                    {
+                        if let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) {
+                            out.push(rec);
+                        }
                     }
                 }
             }

@@ -3,10 +3,14 @@
 //! streaming SHA-256 verification, and GGUF metadata registration.
 
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
+use reqwest::redirect::Policy;
+use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sysinfo::Disks;
@@ -17,7 +21,11 @@ use crate::gguf::parse_gguf_file;
 use crate::registry::{now_unix_secs, ModelRecord, ModelRegistry};
 
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
-const MODEL_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const MODEL_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum Hugging Face tree JSON body read into memory (4 MiB).
+const MAX_HF_TREE_BYTES: usize = 4 * 1024 * 1024;
+/// Fallback streaming download cap when remote size is unknown (64 GiB).
+const MAX_UNKNOWN_MODEL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 /// Parsed user target passed to `kodai models pull`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,16 +91,17 @@ pub fn parse_pull_target(spec: &str) -> Result<PullTarget, ModelError> {
         });
     }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        let stripped = trimmed
-            .split('#')
-            .next()
-            .unwrap_or(trimmed)
-            .split('?')
-            .next()
-            .unwrap_or(trimmed);
-        let filename = stripped
-            .rsplit('/')
-            .next()
+        validate_download_url(trimmed).map_err(|reason| ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason,
+        })?;
+        let parsed = Url::parse(trimmed).map_err(|e| ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason: format!("invalid URL: {e}"),
+        })?;
+        let filename = parsed
+            .path_segments()
+            .and_then(|mut s| s.next_back())
             .filter(|s| !s.is_empty())
             .unwrap_or("model.gguf")
             .to_string();
@@ -108,19 +117,16 @@ pub fn parse_pull_target(spec: &str) -> Result<PullTarget, ModelError> {
         None => (trimmed, "Q4_K_M"),
     };
     let parts: Vec<&str> = repo.split('/').collect();
-    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+    if parts.len() != 2 {
         return Err(ModelError::InvalidSpec {
             spec: spec.to_string(),
             reason: "Hugging Face repo must be `<owner>/<repo>` optionally followed by `:<quant>`"
                 .to_string(),
         });
     }
-    if quant.is_empty() {
-        return Err(ModelError::InvalidSpec {
-            spec: spec.to_string(),
-            reason: "quantization suffix after `:` cannot be empty".to_string(),
-        });
-    }
+    validate_hf_slug(parts[0], "owner", spec)?;
+    validate_hf_slug(parts[1], "repo", spec)?;
+    validate_hf_slug(quant, "quant", spec)?;
 
     Ok(PullTarget::HuggingFace {
         repo: repo.to_string(),
@@ -130,17 +136,36 @@ pub fn parse_pull_target(spec: &str) -> Result<PullTarget, ModelError> {
 
 /// Resolve a Hugging Face repository (using `hf_base`, e.g. `https://huggingface.co`) into a concrete `.gguf` download.
 pub async fn resolve_hf_download(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     hf_base: &str,
     repo: &str,
     quant: &str,
     models_dir: &Path,
 ) -> Result<DownloadPreflight, ModelError> {
+    let spec = format!("{repo}:{quant}");
+    let parts: Vec<&str> = repo.split('/').collect();
+    if parts.len() != 2 {
+        return Err(ModelError::InvalidSpec {
+            spec,
+            reason: "Hugging Face repo must be `<owner>/<repo>`".to_string(),
+        });
+    }
+    validate_hf_slug(parts[0], "owner", &spec)?;
+    validate_hf_slug(parts[1], "repo", &spec)?;
+    validate_hf_slug(quant, "quant", &spec)?;
+
+    let orig_is_loopback =
+        validate_download_url(hf_base).map_err(|reason| ModelError::Download {
+            url: hf_base.to_string(),
+            reason,
+        })?;
+    let safe_client = build_safe_download_client(orig_is_loopback)?;
+
     let api_url = format!(
-        "{}/api/models/{repo}/tree/main",
+        "{}/api/models/{repo}/tree/main?recursive=true",
         hf_base.trim_end_matches('/')
     );
-    let resp = client
+    let resp = safe_client
         .get(&api_url)
         .send()
         .await
@@ -154,10 +179,17 @@ pub async fn resolve_hf_download(
             reason: format!("HTTP {}", resp.status()),
         });
     }
-    let entries: Vec<HfTreeEntry> = resp.json().await.map_err(|err| ModelError::Download {
-        url: api_url.clone(),
-        reason: format!("invalid Hugging Face tree JSON: {err}"),
-    })?;
+    let body_bytes = read_body_capped(resp, MAX_HF_TREE_BYTES)
+        .await
+        .map_err(|reason| ModelError::Download {
+            url: api_url.clone(),
+            reason,
+        })?;
+    let entries: Vec<HfTreeEntry> =
+        serde_json::from_slice(&body_bytes).map_err(|err| ModelError::Download {
+            url: api_url.clone(),
+            reason: format!("invalid Hugging Face tree JSON: {err}"),
+        })?;
 
     let gguf_files: Vec<&HfTreeEntry> = entries
         .iter()
@@ -165,20 +197,27 @@ pub async fn resolve_hf_download(
         .collect();
     if gguf_files.is_empty() {
         return Err(ModelError::InvalidSpec {
-            spec: format!("{repo}:{quant}"),
+            spec,
             reason: "no `.gguf` files found in repository `main` branch".to_string(),
         });
     }
 
     let quant_lower = quant.to_ascii_lowercase();
-    let Some(chosen) = gguf_files
+    // Prefer exact quant token match (`-`, `_`, `.` delimiters) before substring fallback.
+    let chosen = gguf_files
         .iter()
         .copied()
-        .find(|e| e.path.to_ascii_lowercase().contains(&quant_lower))
-    else {
+        .find(|e| has_exact_quant_token(&e.path, &quant_lower))
+        .or_else(|| {
+            gguf_files
+                .iter()
+                .copied()
+                .find(|e| e.path.to_ascii_lowercase().contains(&quant_lower))
+        });
+    let Some(chosen) = chosen else {
         let available: Vec<&str> = gguf_files.iter().map(|e| e.path.as_str()).take(8).collect();
         return Err(ModelError::InvalidSpec {
-            spec: format!("{repo}:{quant}"),
+            spec,
             reason: format!(
                 "no `.gguf` file matching quant '{quant}' found. Available: {}",
                 available.join(", ")
@@ -186,12 +225,24 @@ pub async fn resolve_hf_download(
         });
     };
 
-    let filename = Path::new(&chosen.path)
+    let encoded_path = validate_and_encode_hf_path(&chosen.path, &spec)?;
+    let raw_basename = Path::new(&chosen.path)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("model.gguf")
-        .to_string();
-    validate_model_filename(&filename, &format!("{repo}:{quant}"))?;
+        .unwrap_or("model.gguf");
+    let duplicate_basename = gguf_files
+        .iter()
+        .filter(|e| Path::new(&e.path).file_name().and_then(|s| s.to_str()) == Some(raw_basename))
+        .count()
+        > 1;
+    let filename = if duplicate_basename || chosen.path.contains('/') {
+        let flattened = chosen.path.replace('/', "--");
+        format!("{}--{}--{flattened}", parts[0], parts[1])
+    } else {
+        raw_basename.to_string()
+    };
+    validate_model_filename(&filename, &spec)?;
+
     let size_bytes = chosen
         .lfs
         .as_ref()
@@ -202,25 +253,32 @@ pub async fn resolve_hf_download(
         .lfs
         .as_ref()
         .map(|l| l.oid.trim().to_ascii_lowercase())
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        .filter(|h| is_valid_sha256_hex(h));
 
     let download_url = format!(
-        "{}/{repo}/resolve/main/{}",
-        hf_base.trim_end_matches('/'),
-        chosen.path
+        "{}/{repo}/resolve/main/{encoded_path}",
+        hf_base.trim_end_matches('/')
     );
+    let dest_path = models_dir.join(&filename);
+    if dest_path.exists() {
+        eprintln!(
+            "warning: destination file '{}' already exists; it will only be replaced after SHA-256 and GGUF verification",
+            dest_path.display()
+        );
+    }
     let model_id = derive_model_id(&filename);
     Ok(DownloadPreflight {
         model_id,
         url: download_url,
-        dest_path: models_dir.join(&filename),
+        dest_path,
         size_bytes,
         expected_sha256,
         quant: Some(quant.to_string()),
     })
 }
 
-/// Prepare preflight info for a `PullTarget` (querying HF metadata or sending a `HEAD` request).
+/// Prepare preflight info for a `PullTarget` (querying HF metadata, sending `HEAD`,
+/// and falling back to `Range: bytes=0-0` if `HEAD` fails or omits size).
 pub async fn preflight_pull(
     client: &reqwest::Client,
     target: &PullTarget,
@@ -234,16 +292,37 @@ pub async fn preflight_pull(
             resolve_hf_download(client, base, repo, quant, models_dir).await?
         }
         PullTarget::DirectUrl { url, filename } => {
+            let orig_is_loopback =
+                validate_download_url(url).map_err(|reason| ModelError::Download {
+                    url: url.clone(),
+                    reason,
+                })?;
+            let safe_client = build_safe_download_client(orig_is_loopback)?;
             let mut size_bytes = 0_u64;
-            if let Ok(head) = client.head(url).send().await {
-                if let Some(len) = head
-                    .headers()
-                    .get("x-linked-size")
-                    .or_else(|| head.headers().get(CONTENT_LENGTH))
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
-                    size_bytes = len;
+            if let Ok(head) = safe_client.head(url).send().await {
+                if head.status().is_success() {
+                    if let Some(len) = extract_header_size(head.headers()) {
+                        size_bytes = len;
+                    }
+                }
+            }
+            if size_bytes == 0 {
+                if let Ok(probe) = safe_client.get(url).header(RANGE, "bytes=0-0").send().await {
+                    if probe.status().as_u16() == 206 {
+                        if let Some(cr) = probe
+                            .headers()
+                            .get(CONTENT_RANGE)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            if let Some((_, _, Some(total))) = parse_content_range(cr) {
+                                size_bytes = total;
+                            }
+                        }
+                    } else if probe.status().is_success() {
+                        if let Some(len) = extract_header_size(probe.headers()) {
+                            size_bytes = len;
+                        }
+                    }
                 }
             }
             DownloadPreflight {
@@ -257,14 +336,21 @@ pub async fn preflight_pull(
         }
     };
     if let Some(sha) = override_sha256 {
-        pre.expected_sha256 = Some(sha.trim().to_ascii_lowercase());
+        let normalized = sha.trim().to_ascii_lowercase();
+        if !is_valid_sha256_hex(&normalized) {
+            return Err(ModelError::InvalidSpec {
+                spec: sha,
+                reason: "expected SHA-256 checksum must be 64 ASCII hex characters".to_string(),
+            });
+        }
+        pre.expected_sha256 = Some(normalized);
     }
     check_disk_space(&pre.dest_path, pre.size_bytes)?;
     Ok(pre)
 }
 
-/// Execute preflight -> explicit user confirmation -> Range-resumable download ->
-/// SHA-256 verification -> GGUF metadata parse -> SQLite registration.
+/// Execute preflight -> explicit user confirmation -> Range-resumable download to `.part` ->
+/// SHA-256 verification on `.part` -> GGUF metadata parse on `.part` -> atomic rename -> SQLite registration.
 pub async fn pull_model<F>(
     client: &reqwest::Client,
     registry: &ModelRegistry,
@@ -279,17 +365,30 @@ where
 {
     let target = parse_pull_target(spec)?;
     let pre = preflight_pull(client, &target, models_dir, hf_base, override_sha256).await?;
+    if let Some(expected) = &pre.expected_sha256 {
+        if !is_valid_sha256_hex(expected) {
+            return Err(ModelError::InvalidSpec {
+                spec: expected.clone(),
+                reason: "expected SHA-256 checksum must be 64 ASCII hex characters".to_string(),
+            });
+        }
+    }
     if !confirm(&pre)? {
         return Err(ModelError::DownloadCancelled {
             reason: "confirmation declined by user".to_string(),
         });
     }
 
-    download_model_with_resume(client, &pre).await?;
-    let actual_sha = compute_file_sha256(&pre.dest_path)?;
+    let part_path = pre.dest_path.with_extension("gguf.part");
+    let etag_path = pre.dest_path.with_extension("gguf.etag");
+    download_model_with_resume(client, &pre, &part_path, &etag_path).await?;
+
+    // Verify SHA-256 on `.part` BEFORE renaming over any existing `.gguf`.
+    let actual_sha = compute_file_sha256(&part_path)?;
     if let Some(expected) = &pre.expected_sha256 {
         if &actual_sha != expected {
-            let _ = std::fs::remove_file(&pre.dest_path);
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&etag_path);
             return Err(ModelError::ChecksumMismatch {
                 path: pre.dest_path.clone(),
                 expected: expected.clone(),
@@ -298,7 +397,22 @@ where
         }
     }
 
-    let meta = parse_gguf_file(&pre.dest_path)?;
+    // Parse GGUF metadata on `.part` BEFORE renaming so corrupt files never clobber live models.
+    let meta = match parse_gguf_file(&part_path) {
+        Ok(m) => m,
+        Err(err) => {
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&etag_path);
+            return Err(err);
+        }
+    };
+
+    let _ = std::fs::remove_file(&etag_path);
+    std::fs::rename(&part_path, &pre.dest_path).map_err(|source| ModelError::Io {
+        op: "finalize verified downloaded model",
+        source,
+    })?;
+
     let record = ModelRecord {
         id: pre.model_id,
         path: pre.dest_path,
@@ -314,21 +428,40 @@ where
 }
 
 async fn download_model_with_resume(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     pre: &DownloadPreflight,
+    part_path: &Path,
+    etag_path: &Path,
 ) -> Result<(), ModelError> {
+    let orig_is_loopback =
+        validate_download_url(&pre.url).map_err(|reason| ModelError::Download {
+            url: pre.url.clone(),
+            reason,
+        })?;
+    let safe_client = build_safe_download_client(orig_is_loopback)?;
+
     if let Some(parent) = pre.dest_path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| ModelError::Io {
             op: "create models directory",
             source,
         })?;
     }
-    let part_path = pre.dest_path.with_extension("gguf.part");
-    let existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let existing = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+    let max_bytes = if pre.size_bytes > 0 {
+        pre.size_bytes
+    } else {
+        MAX_UNKNOWN_MODEL_BYTES
+    };
 
-    let mut req = client.get(&pre.url);
+    let mut req = safe_client.get(&pre.url);
     if existing > 0 {
         req = req.header(RANGE, format!("bytes={existing}-"));
+        if let Ok(etag) = std::fs::read_to_string(etag_path) {
+            let trimmed = etag.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['\r', '\n']) {
+                req = req.header(IF_RANGE, trimmed);
+            }
+        }
     }
     let resp = req.send().await.map_err(|err| ModelError::Download {
         url: pre.url.clone(),
@@ -336,10 +469,6 @@ async fn download_model_with_resume(
     })?;
     let status = resp.status();
     if status.as_u16() == 416 && pre.size_bytes > 0 && existing == pre.size_bytes {
-        std::fs::rename(&part_path, &pre.dest_path).map_err(|source| ModelError::Io {
-            op: "finalize completed model download",
-            source,
-        })?;
         return Ok(());
     }
     if !status.is_success() {
@@ -349,18 +478,75 @@ async fn download_model_with_resume(
         });
     }
 
-    let append = status.as_u16() == 206
-        && resp
+    let resp_etag = resp
+        .headers()
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .map(str::to_string);
+
+    let append = if status.as_u16() == 206 {
+        let cr_str = resp
             .headers()
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|cr| cr.starts_with(&format!("bytes {existing}-")));
+            .ok_or_else(|| ModelError::Download {
+                url: pre.url.clone(),
+                reason: "HTTP 206 response missing Content-Range header".to_string(),
+            })?;
+        let (start, end, total) =
+            parse_content_range(cr_str).ok_or_else(|| ModelError::Download {
+                url: pre.url.clone(),
+                reason: format!("invalid Content-Range header '{cr_str}'"),
+            })?;
+        if start != existing {
+            return Err(ModelError::Download {
+                url: pre.url.clone(),
+                reason: format!(
+                    "mismatched HTTP 206 Content-Range start (expected {existing}, got {start})"
+                ),
+            });
+        }
+        if let Some(total_len) = total {
+            if pre.size_bytes > 0 && total_len != pre.size_bytes {
+                return Err(ModelError::Download {
+                    url: pre.url.clone(),
+                    reason: format!(
+                        "mismatched HTTP 206 total length (expected {}, got {total_len})",
+                        pre.size_bytes
+                    ),
+                });
+            }
+            if total_len > max_bytes {
+                return Err(ModelError::Download {
+                    url: pre.url.clone(),
+                    reason: format!("remote model size {total_len} exceeds cap {max_bytes}"),
+                });
+            }
+        }
+        if end.saturating_add(1) > max_bytes {
+            return Err(ModelError::Download {
+                url: pre.url.clone(),
+                reason: format!("Content-Range end {end} exceeds cap {max_bytes}"),
+            });
+        }
+        true
+    } else {
+        false
+    };
+
+    if let Some(etag) = resp_etag {
+        let _ = std::fs::write(etag_path, etag.as_bytes());
+    } else if !append {
+        let _ = std::fs::remove_file(etag_path);
+    }
 
     let mut out = if append {
         tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&part_path)
+            .open(part_path)
             .await
             .map_err(|source| ModelError::Io {
                 op: "open .part model file for append",
@@ -371,7 +557,7 @@ async fn download_model_with_resume(
             .create(true)
             .write(true)
             .truncate(true)
-            .open(&part_path)
+            .open(part_path)
             .await
             .map_err(|source| ModelError::Io {
                 op: "create .part model file",
@@ -379,6 +565,7 @@ async fn download_model_with_resume(
             })?
     };
 
+    let mut written_bytes = if append { existing } else { 0 };
     let mut stream = resp.bytes_stream();
     loop {
         let chunk_res = match tokio::time::timeout(MODEL_CHUNK_TIMEOUT, stream.next()).await {
@@ -398,6 +585,16 @@ async fn download_model_with_resume(
             url: pre.url.clone(),
             reason: err.to_string(),
         })?;
+        written_bytes = written_bytes.saturating_add(bytes.len() as u64);
+        if written_bytes > max_bytes {
+            drop(out);
+            let _ = std::fs::remove_file(part_path);
+            let _ = std::fs::remove_file(etag_path);
+            return Err(ModelError::Download {
+                url: pre.url.clone(),
+                reason: format!("download exceeded maximum allowed size ({max_bytes} bytes)"),
+            });
+        }
         out.write_all(&bytes)
             .await
             .map_err(|source| ModelError::Io {
@@ -409,10 +606,8 @@ async fn download_model_with_resume(
         op: "flush model download",
         source,
     })?;
-    drop(out);
-
-    std::fs::rename(&part_path, &pre.dest_path).map_err(|source| ModelError::Io {
-        op: "finalize downloaded model",
+    out.sync_all().await.map_err(|source| ModelError::Io {
+        op: "sync model download",
         source,
     })?;
     Ok(())
@@ -444,24 +639,30 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, ModelError> {
     Ok(hex)
 }
 
-/// Check free disk space for `path`.
+/// Check free disk space for `path` (canonicalizing closest existing ancestor).
 pub fn check_disk_space(path: &Path, required_bytes: u64) -> Result<(), ModelError> {
     if required_bytes == 0 {
+        eprintln!(
+            "warning: skipping disk space check for '{}' because remote size is unknown",
+            path.display()
+        );
         return Ok(());
     }
     let mut probe = path;
     while !probe.exists() {
         match probe.parent() {
-            Some(p) => probe = p,
-            None => break,
+            Some(p) if !p.as_os_str().is_empty() => probe = p,
+            _ => break,
         }
     }
+    let canon_probe = std::fs::canonicalize(probe).unwrap_or_else(|_| probe.to_path_buf());
     let disks = Disks::new_with_refreshed_list();
     let mut best_len = 0_usize;
     let mut best_avail = None;
     for disk in &disks {
-        let mount = disk.mount_point();
-        if probe.starts_with(mount) && mount.as_os_str().len() >= best_len {
+        let mount = std::fs::canonicalize(disk.mount_point())
+            .unwrap_or_else(|_| disk.mount_point().to_path_buf());
+        if canon_probe.starts_with(&mount) && mount.as_os_str().len() >= best_len {
             best_len = mount.as_os_str().len();
             best_avail = Some(disk.available_space());
         }
@@ -474,15 +675,263 @@ pub fn check_disk_space(path: &Path, required_bytes: u64) -> Result<(), ModelErr
                 available_bytes: avail,
             });
         }
+    } else {
+        eprintln!(
+            "warning: could not determine mount point for disk space check on '{}'",
+            canon_probe.display()
+        );
     }
     Ok(())
 }
 
+fn validate_hf_slug(segment: &str, label: &str, spec: &str) -> Result<(), ModelError> {
+    if segment.is_empty() || segment == "." || segment == ".." {
+        return Err(ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason: format!("invalid Hugging Face {label} '{segment}'"),
+        });
+    }
+    if !segment
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason: format!("Hugging Face {label} '{segment}' contains disallowed characters"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_and_encode_hf_path(path: &str, spec: &str) -> Result<String, ModelError> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains(['\\', '\0', ':', '?', '#'])
+        || path.chars().any(char::is_control)
+    {
+        return Err(ModelError::InvalidSpec {
+            spec: spec.to_string(),
+            reason: format!("unsafe path '{path}' returned by Hugging Face tree API"),
+        });
+    }
+    let mut encoded_segments = Vec::new();
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(ModelError::InvalidSpec {
+                spec: spec.to_string(),
+                reason: format!("invalid path segment '{seg}' in Hugging Face entry '{path}'"),
+            });
+        }
+        let mut enc = String::with_capacity(seg.len());
+        for b in seg.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                enc.push(b as char);
+            } else {
+                enc.push_str(&format!("%{b:02X}"));
+            }
+        }
+        encoded_segments.push(enc);
+    }
+    Ok(encoded_segments.join("/"))
+}
+
+fn has_exact_quant_token(path: &str, quant_lower: &str) -> bool {
+    let fname = Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path);
+    let stem = fname
+        .strip_suffix(".gguf")
+        .or_else(|| fname.strip_suffix(".GGUF"))
+        .unwrap_or(fname)
+        .to_ascii_lowercase();
+    stem.split(['-', '.', ' ']).any(|tok| tok == quant_lower)
+        || stem.contains(&format!("-{quant_lower}"))
+        || stem.contains(&format!(".{quant_lower}"))
+        || stem.ends_with(&format!("_{quant_lower}"))
+}
+
+fn is_valid_sha256_hex(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    trimmed == "localhost" || trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_disallowed_redirect_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || oct[0] == 0
+                || (oct[0] == 100 && (64..=127).contains(&oct[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_redirect_ip(IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn is_disallowed_redirect_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    trimmed == "localhost"
+        || trimmed.ends_with(".localhost")
+        || trimmed
+            .parse::<IpAddr>()
+            .is_ok_and(is_disallowed_redirect_ip)
+}
+
+fn validate_download_url(raw: &str) -> Result<bool, String> {
+    let parsed = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL must include a host".to_string())?;
+    let loopback = is_loopback_host(host);
+    match parsed.scheme() {
+        "https" => Ok(loopback),
+        "http" if loopback => Ok(true),
+        "http" => Err("plain HTTP is only allowed for loopback hosts; use https://".to_string()),
+        other => Err(format!("unsupported URL scheme '{other}' (expected https)")),
+    }
+}
+
+fn build_safe_download_client(orig_is_loopback: bool) -> Result<reqwest::Client, ModelError> {
+    let policy = Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let next = attempt.url();
+        let Some(host) = next.host_str() else {
+            return attempt.error("redirect URL missing host");
+        };
+        match next.scheme() {
+            "https" => {
+                if !orig_is_loopback && is_disallowed_redirect_host(host) {
+                    return attempt.error("blocked redirect to private or loopback host");
+                }
+                attempt.follow()
+            }
+            "http" if orig_is_loopback && is_loopback_host(host) => attempt.follow(),
+            "http" => attempt.error("blocked HTTPS-to-HTTP or non-loopback HTTP redirect"),
+            _ => attempt.error("blocked redirect to unsupported URL scheme"),
+        }
+    });
+    let mut builder = reqwest::Client::builder()
+        .redirect(policy)
+        .connect_timeout(Duration::from_secs(30));
+    if orig_is_loopback {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|err| ModelError::Download {
+        url: "<client>".to_string(),
+        reason: format!("failed to build download HTTP client: {err}"),
+    })
+}
+
+fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = end_s.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = if total_part.trim() == "*" {
+        None
+    } else {
+        Some(total_part.trim().parse::<u64>().ok()?)
+    };
+    Some((start, end, total))
+}
+
+fn extract_header_size(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get("x-linked-size")
+        .or_else(|| headers.get(CONTENT_LENGTH))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+}
+
+async fn read_body_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(max_bytes.min(4096));
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| e.to_string())?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response exceeded {max_bytes} byte safety cap"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 fn validate_model_filename(filename: &str, spec: &str) -> Result<(), ModelError> {
+    let stem = filename
+        .split('.')
+        .next()
+        .unwrap_or(filename)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "CLOCK$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
     if filename.is_empty()
         || filename == "."
         || filename == ".."
-        || filename.contains(['/', '\\', '\0'])
+        || reserved
+        || filename.contains(['/', '\\', '\0', ':'])
+        || filename.chars().any(char::is_control)
+        || filename.ends_with([' ', '.'])
         || !filename.to_ascii_lowercase().ends_with(".gguf")
     {
         return Err(ModelError::InvalidSpec {
@@ -526,6 +975,12 @@ mod tests {
             }
         );
         assert!(parse_pull_target("invalid-single-segment").is_err());
+        assert!(parse_pull_target("org/../repo:Q4_K_M").is_err());
+        assert!(parse_pull_target("org/repo?x=1:Q4_K_M").is_err());
+        assert!(parse_pull_target("org/repo:Q4%20K").is_err());
+        assert!(parse_pull_target("http://example.com/model.gguf").is_err());
+        assert!(parse_pull_target("https://example.com/CON.gguf").is_err());
+        assert!(parse_pull_target("https://example.com/m.gguf:ads").is_err());
     }
 
     #[tokio::test]

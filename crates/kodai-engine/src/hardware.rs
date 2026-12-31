@@ -1,7 +1,9 @@
 //! Hardware detection, `--list-devices` parsing, and GPU Doctor diagnostics.
 
+use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use kodai_sandbox::spawn_in_process_tree;
@@ -10,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use sysinfo::System;
 
 use crate::manifest::{backend_impl, BackendKind};
+
+/// Maximum output bytes captured from diagnostic subprocesses (1 MiB).
+const MAX_PROBE_OUTPUT_BYTES: usize = 1024 * 1024;
 
 /// GPU Doctor signature rules embedded from `rules/gpu_doctor.toml`.
 pub const EMBEDDED_GPU_DOCTOR_TOML: &str = include_str!("../../../rules/gpu_doctor.toml");
@@ -94,7 +99,17 @@ struct GpuDoctorRule {
     default_fix: String,
 }
 
-impl GpuDoctorRule {
+struct CompiledGpuDoctorRule {
+    id: String,
+    signatures_lower: Vec<String>,
+    cause: String,
+    linux_fix: Option<String>,
+    windows_fix: Option<String>,
+    macos_fix: Option<String>,
+    default_fix: String,
+}
+
+impl CompiledGpuDoctorRule {
     fn fix_for_os(&self, os: &str) -> String {
         match os {
             "linux" => self.linux_fix.as_deref(),
@@ -105,6 +120,32 @@ impl GpuDoctorRule {
         .unwrap_or(&self.default_fix)
         .to_string()
     }
+}
+
+fn gpu_doctor_rules() -> &'static [CompiledGpuDoctorRule] {
+    static RULES: OnceLock<Vec<CompiledGpuDoctorRule>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let Ok(parsed) = toml::from_str::<GpuDoctorFile>(EMBEDDED_GPU_DOCTOR_TOML) else {
+            return Vec::new();
+        };
+        parsed
+            .rule
+            .into_iter()
+            .map(|r: GpuDoctorRule| CompiledGpuDoctorRule {
+                id: r.id,
+                signatures_lower: r
+                    .signatures
+                    .into_iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect(),
+                cause: r.cause,
+                linux_fix: r.linux_fix,
+                windows_fix: r.windows_fix,
+                macos_fix: r.macos_fix,
+                default_fix: r.default_fix,
+            })
+            .collect()
+    })
 }
 
 /// Return `true` when `device_name` identifies a CPU-emulated software renderer.
@@ -122,13 +163,21 @@ pub fn is_software_renderer(device_name: &str) -> bool {
 /// Parse `<engine> --list-devices` output into structured [`DeviceInfo`] entries.
 #[must_use]
 pub fn parse_list_devices(output: &str) -> Vec<DeviceInfo> {
+    let has_section_header = output
+        .lines()
+        .any(|l| l.trim().eq_ignore_ascii_case("available devices:"));
+    let mut in_section = !has_section_header;
     let mut devices = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("available devices:")
-            || trimmed.eq_ignore_ascii_case("(none)")
-        {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("available devices:") {
+            in_section = true;
+            continue;
+        }
+        if !in_section || trimmed.eq_ignore_ascii_case("(none)") {
             continue;
         }
         // Format examples:
@@ -157,9 +206,22 @@ pub fn parse_list_devices(output: &str) -> Vec<DeviceInfo> {
         } else {
             continue;
         };
-        let index = digits_str.trim().parse::<usize>().ok();
+        if !digits_str.is_empty() && !digits_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let index = if digits_str.is_empty() {
+            None
+        } else {
+            digits_str.parse::<usize>().ok()
+        };
         let rest_trim = rest.trim();
+        if rest_trim.is_empty() || is_diagnostic_error_line(rest_trim) {
+            continue;
+        }
         let (name, vram_total_mb, vram_free_mb) = parse_device_name_and_vram(rest_trim);
+        if name.is_empty() {
+            continue;
+        }
         let is_software = is_software_renderer(&name);
         devices.push(DeviceInfo {
             backend,
@@ -174,9 +236,25 @@ pub fn parse_list_devices(output: &str) -> Vec<DeviceInfo> {
     devices
 }
 
+fn is_diagnostic_error_line(rest: &str) -> bool {
+    let lower = rest.to_ascii_lowercase();
+    lower.starts_with("failed")
+        || lower.starts_with("error")
+        || lower.starts_with("warning")
+        || lower.starts_with("unable")
+        || lower.starts_with("cannot")
+        || lower.starts_with("could not")
+        || lower.starts_with("no ")
+        || lower.starts_with("unavailable")
+        || lower.starts_with("unsupported")
+        || lower.contains("failed to initialize")
+        || lower.contains("not found")
+        || lower.contains("out of memory")
+}
+
 fn parse_device_name_and_vram(raw: &str) -> (String, Option<u64>, Option<u64>) {
-    if let Some(open_idx) = raw.rfind('(') {
-        if raw.ends_with(')') {
+    if raw.ends_with(')') {
+        if let Some(open_idx) = find_matching_open_paren(raw) {
             let name = raw[..open_idx].trim().to_string();
             let inside = &raw[open_idx + 1..raw.len() - 1];
             let mut total = None;
@@ -199,36 +277,63 @@ fn parse_device_name_and_vram(raw: &str) -> (String, Option<u64>, Option<u64>) {
     (raw.to_string(), None, None)
 }
 
+fn find_matching_open_paren(s: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (idx, ch) in s.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn extract_mib(s: &str) -> Option<u64> {
-    let mut digits = String::new();
+    let mut num_str = String::new();
+    let mut saw_dot = false;
     for ch in s.chars() {
         if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else if !digits.is_empty() {
+            num_str.push(ch);
+        } else if ch == '.' && !saw_dot && !num_str.is_empty() {
+            saw_dot = true;
+            num_str.push(ch);
+        } else if !num_str.is_empty() {
             break;
         }
     }
-    let val: u64 = digits.parse().ok()?;
-    if s.contains("gib") || s.contains("gb") {
-        Some(val.saturating_mul(1024))
-    } else {
-        Some(val)
+    let val: f64 = num_str.trim_end_matches('.').parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
     }
+    let mib = if s.contains("gib") || s.contains("gb") {
+        val * 1024.0
+    } else if s.contains("mib") || s.contains("mb") {
+        val
+    } else {
+        return None;
+    };
+    Some(mib.round() as u64)
 }
 
 /// Match `text` (engine stderr, `--list-devices` output, or probe text) against `rules/gpu_doctor.toml`.
 #[must_use]
 pub fn diagnose_output(text: &str, os: &str) -> Vec<GpuDiagnostic> {
-    let Ok(parsed) = toml::from_str::<GpuDoctorFile>(EMBEDDED_GPU_DOCTOR_TOML) else {
-        return Vec::new();
-    };
     let lower = text.to_ascii_lowercase();
     let mut out = Vec::new();
-    for rule in parsed.rule {
+    for rule in gpu_doctor_rules() {
         if rule
-            .signatures
+            .signatures_lower
             .iter()
-            .any(|sig| lower.contains(&sig.to_ascii_lowercase()))
+            .any(|sig| lower.contains(sig.as_str()))
         {
             out.push(GpuDiagnostic {
                 id: rule.id.clone(),
@@ -257,8 +362,13 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
         .unwrap_or_else(|| std::env::consts::ARCH.to_string());
 
     let mut raw_text = String::new();
-    let devices = if let Some(bin) = engine_bin {
-        match Command::new(bin).arg("--list-devices").output() {
+    let mut devices = if let Some(bin) = engine_bin {
+        match run_cmd_bounded_timeout(
+            bin,
+            &["--list-devices"],
+            Duration::from_secs(10),
+            MAX_PROBE_OUTPUT_BYTES,
+        ) {
             Ok(out) => {
                 let text = format!(
                     "{}\n{}",
@@ -266,7 +376,11 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
                     String::from_utf8_lossy(&out.stderr)
                 );
                 raw_text.push_str(&text);
-                parse_list_devices(&text)
+                if out.status.success() {
+                    parse_list_devices(&text)
+                } else {
+                    Vec::new()
+                }
             }
             Err(_) => Vec::new(),
         }
@@ -289,8 +403,21 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
 
     let mut tool_probes = Vec::new();
     for (bin, args) in diagnostic_cmds {
-        if let Some((ok, combined)) = run_probe_cmd_timeout(bin, args, Duration::from_secs(5)) {
-            if !ok {
+        if let Ok(out) = run_cmd_bounded_timeout(
+            Path::new(bin),
+            args,
+            Duration::from_secs(5),
+            MAX_PROBE_OUTPUT_BYTES,
+        ) {
+            let ok = out.status.success();
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if ok {
+                populate_drivers_from_probe(bin, &combined, &mut devices);
+            } else {
                 raw_text.push('\n');
                 raw_text.push_str(&combined);
             }
@@ -332,6 +459,62 @@ pub fn probe_hardware(engine_bin: Option<&Path>) -> HardwareReport {
     }
 }
 
+fn populate_drivers_from_probe(tool: &str, output: &str, devices: &mut [DeviceInfo]) {
+    match tool {
+        "nvidia-smi" => {
+            for line in output.lines() {
+                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+                if parts.len() >= 3 && !parts[2].is_empty() {
+                    let gpu_name = parts[0].to_ascii_lowercase();
+                    let driver = parts[2].to_string();
+                    for dev in devices.iter_mut() {
+                        if dev.driver.is_none()
+                            && (dev.name.to_ascii_lowercase().contains(&gpu_name)
+                                || gpu_name.contains(&dev.name.to_ascii_lowercase())
+                                || dev.backend == BackendKind::Cuda)
+                        {
+                            dev.driver = Some(format!("nvidia {driver}"));
+                        }
+                    }
+                }
+            }
+        }
+        "vulkaninfo" => {
+            let mut driver_info: Option<String> = None;
+            let mut driver_ver: Option<String> = None;
+            for line in output.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("driverInfo") {
+                    if let Some((_, val)) = rest.split_once('=') {
+                        let v = val.trim();
+                        if !v.is_empty() {
+                            driver_info = Some(v.to_string());
+                        }
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("driverVersion") {
+                    if let Some((_, val)) = rest.split_once('=') {
+                        let v = val.trim();
+                        if !v.is_empty() {
+                            driver_ver = Some(v.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(drv) = driver_info.or(driver_ver) {
+                for dev in devices.iter_mut() {
+                    if dev.backend == BackendKind::Vulkan
+                        && dev.driver.is_none()
+                        && !dev.is_software
+                    {
+                        dev.driver = Some(drv.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Recommend the best supported backend for this machine per `docs/GPU_BACKEND_MATRIX.md`.
 #[must_use]
 pub fn recommend_backend(
@@ -366,37 +549,90 @@ pub fn recommend_backend(
     BackendKind::Cpu
 }
 
-fn run_probe_cmd_timeout(bin: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    let mut cmd = Command::new(bin);
+/// Execute `program` with `args` inside a process tree, draining stdout and stderr
+/// concurrently with bounded memory caps so full pipe buffers cannot deadlock.
+pub fn run_cmd_bounded_timeout(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> std::io::Result<Output> {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut managed = spawn_in_process_tree(&mut cmd).ok()?;
+    let mut managed = spawn_in_process_tree(&mut cmd)?;
+
+    let stdout_pipe = managed.child.stdout.take();
+    let stderr_pipe = managed.child.stderr.take();
+
+    let stdout_thread =
+        stdout_pipe.map(|r| std::thread::spawn(move || drain_bounded(r, max_bytes)));
+    let stderr_thread =
+        stderr_pipe.map(|r| std::thread::spawn(move || drain_bounded(r, max_bytes)));
+
     let start = Instant::now();
-    loop {
+    let status = loop {
         match managed.child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break st,
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = managed.force_kill_tree();
-                    return Some((false, format!("timed out after {}s", timeout.as_secs())));
+                    let _ = managed.child.wait();
+                    if let Some(t) = stdout_thread {
+                        let _ = t.join();
+                    }
+                    if let Some(t) = stderr_thread {
+                        let _ = t.join();
+                    }
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        format!(
+                            "command '{}' timed out after {}s",
+                            program.display(),
+                            timeout.as_secs()
+                        ),
+                    ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(15));
             }
-            Err(_) => {
+            Err(err) => {
                 let _ = managed.force_kill_tree();
-                return None;
+                return Err(err);
+            }
+        }
+    };
+
+    let stdout = stdout_thread
+        .and_then(|t| t.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_thread
+        .and_then(|t| t.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn drain_bounded<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(4096));
+    let mut buf = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let take = (max_bytes - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
             }
         }
     }
-    let out = managed.child.wait_with_output().ok()?;
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Some((out.status.success(), combined))
+    out
 }
 
 #[cfg(test)]
@@ -440,5 +676,40 @@ Available devices:
 
         let oom = diagnose_output("cudaMalloc failed: out of memory", "windows");
         assert!(oom.iter().any(|d| d.id == "vram_oom"));
+
+        // Tightened rules should not false-positive on unrelated words.
+        assert!(diagnose_output("std::string value", "linux").is_empty());
+        assert!(diagnose_output("syclone weather report", "linux").is_empty());
+
+        // Metal/Vulkan/HIP/OpenCL OOM signatures match.
+        for sig in [
+            "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+            "hipErrorOutOfMemory",
+            "Metal: out of memory",
+            "CL_OUT_OF_DEVICE_MEMORY",
+        ] {
+            assert!(
+                diagnose_output(sig, "linux")
+                    .iter()
+                    .any(|d| d.id == "vram_oom"),
+                "expected vram_oom for {sig}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_decimal_gib_nested_parens_and_skips_errors() {
+        let sample = "\
+ggml_vulkan: failed to initialize Vulkan
+Vulkan: failed to initialize
+Available devices:
+  Vulkan0: Intel Arc (A770) (15.5 GiB (15872 MiB), 14.0 GiB free)
+  CUDA0: failed to probe device
+";
+        let devs = parse_list_devices(sample);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].name, "Intel Arc (A770)");
+        assert_eq!(devs[0].vram_total_mb, Some(15_872));
+        assert_eq!(devs[0].vram_free_mb, Some(14_336));
     }
 }

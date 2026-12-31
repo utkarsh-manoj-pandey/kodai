@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::EngineError;
 use crate::hardware::DeviceInfo;
-use crate::manifest::BackendKind;
+use crate::manifest::{
+    atomic_write_file, read_file_to_string_capped, BackendKind, MAX_CONFIG_FILE_BYTES,
+};
 
 /// Ranked backend benchmark entry stored in [`BackendProfile`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,25 +73,33 @@ impl BackendProfile {
         )
     }
 
-    /// Rank candidates descending by `tg_tok_s`, breaking ties in favor of GPU over CPU.
+    /// Rank candidates descending by finite `tg_tok_s` (sanitizing NaN/Inf to `-inf`),
+    /// breaking ties in favor of GPU over CPU.
     pub fn sort_ranked(entries: &mut [RankedBackend]) {
         entries.sort_by(|a, b| {
-            b.tg_tok_s
-                .total_cmp(&a.tg_tok_s)
+            let a_tg = if a.tg_tok_s.is_finite() {
+                a.tg_tok_s
+            } else {
+                f64::NEG_INFINITY
+            };
+            let b_tg = if b.tg_tok_s.is_finite() {
+                b.tg_tok_s
+            } else {
+                f64::NEG_INFINITY
+            };
+            b_tg.total_cmp(&a_tg)
                 .then_with(|| (a.backend == BackendKind::Cpu).cmp(&(b.backend == BackendKind::Cpu)))
         });
     }
 
-    /// Load a saved profile from disk if present.
+    /// Load a saved profile from disk if present (capped at 4 MiB).
     pub fn load(data_dir: &Path) -> Result<Option<Self>, EngineError> {
         let path = Self::profile_path(data_dir);
         if !path.exists() {
             return Ok(None);
         }
-        let raw = std::fs::read_to_string(&path).map_err(|source| EngineError::Io {
-            op: "read backend_profile.json",
-            source,
-        })?;
+        let raw =
+            read_file_to_string_capped(&path, MAX_CONFIG_FILE_BYTES, "read backend_profile.json")?;
         let parsed = serde_json::from_str(&raw).map_err(|err| EngineError::ManifestInvalid {
             reason: format!("invalid backend profile '{}': {err}", path.display()),
         })?;
@@ -103,19 +113,11 @@ impl BackendProfile {
             source,
         })?;
         let path = Self::profile_path(data_dir);
-        let tmp = data_dir.join("backend_profile.json.tmp");
         let raw =
             serde_json::to_string_pretty(self).map_err(|err| EngineError::ManifestInvalid {
                 reason: format!("serialize backend profile: {err}"),
             })?;
-        std::fs::write(&tmp, raw).map_err(|source| EngineError::Io {
-            op: "write temporary backend profile",
-            source,
-        })?;
-        std::fs::rename(&tmp, &path).map_err(|source| EngineError::Io {
-            op: "commit backend profile",
-            source,
-        })?;
+        atomic_write_file(&path, raw.as_bytes(), "write backend profile")?;
         Ok(path)
     }
 }
@@ -257,5 +259,35 @@ mod tests {
             .expect("load")
             .expect("some");
         assert_eq!(loaded, profile);
+
+        // Non-finite speeds must rank below finite ones.
+        let mut with_nan = vec![
+            RankedBackend {
+                backend: BackendKind::Vulkan,
+                device_name: "Bad".into(),
+                pp_tok_s: 0.0,
+                tg_tok_s: f64::NAN,
+                load_ms: 0,
+                ngl: 0,
+            },
+            RankedBackend {
+                backend: BackendKind::Cpu,
+                device_name: "Good".into(),
+                pp_tok_s: 10.0,
+                tg_tok_s: 5.0,
+                load_ms: 100,
+                ngl: 0,
+            },
+            RankedBackend {
+                backend: BackendKind::Metal,
+                device_name: "Inf".into(),
+                pp_tok_s: 0.0,
+                tg_tok_s: f64::INFINITY,
+                load_ms: 0,
+                ngl: 0,
+            },
+        ];
+        BackendProfile::sort_ranked(&mut with_nan);
+        assert_eq!(with_nan[0].device_name, "Good");
     }
 }

@@ -120,7 +120,14 @@ impl RotatingFileWriter {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -153,11 +160,14 @@ impl RotatingFileWriter {
                 fs::rename(&state.path, &first)?;
             }
         }
-        state.file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&state.path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        state.file = opts.open(&state.path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -209,8 +219,9 @@ impl<'a> MakeWriter<'a> for RotatingFileWriter {
 
 /// Initialize global `tracing` logging according to `config`.
 pub fn init_logging(config: &LogConfig) -> Result<LoggingGuard, LoggingError> {
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&config.filter));
+    let env_filter = EnvFilter::try_from_env("KODAI_LOG")
+        .or_else(|_| EnvFilter::try_from_default_env())
+        .unwrap_or_else(|_| EnvFilter::new(&config.filter));
 
     let file_writer = match &config.log_file {
         Some(path) => Some(

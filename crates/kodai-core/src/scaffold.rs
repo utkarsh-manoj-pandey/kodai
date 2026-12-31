@@ -339,11 +339,20 @@ fn strip_outer_markdown_fence(s: &str) -> &str {
         }
         return body.trim();
     }
-    // Extract fenced JSON block if chatter precedes/follows it.
-    if let Some(fence_pos) = s.find("```json") {
+    // Extract fenced JSON block (case-insensitive) or generic fence if chatter precedes/follows it.
+    let lower = s.to_ascii_lowercase();
+    if let Some(fence_pos) = lower.find("```json") {
         let after = &s[fence_pos + "```json".len()..];
         if let Some(end) = after.find("```") {
             return after[..end].trim();
+        }
+    }
+    if let Some(fence_pos) = s.find("```") {
+        let after_start = &s[fence_pos + 3..];
+        let body_start = after_start.find('\n').map_or(0, |i| i + 1);
+        let body = &after_start[body_start..];
+        if let Some(end) = body.find("```") {
+            return body[..end].trim();
         }
     }
     s

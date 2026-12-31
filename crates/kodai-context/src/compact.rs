@@ -1,5 +1,7 @@
 //! Deterministic and model-backed conversation compaction plus smart error-preserving truncation.
 
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use kodai_providers::{
     estimate_tokens, CompletionRequest, LlmProvider, Message, Role, StreamEvent,
@@ -7,22 +9,29 @@ use kodai_providers::{
 
 use crate::budget::trim_to_token_cap;
 
+/// Timeout for model-backed compaction requests before falling back to deterministic mode.
+const COMPACT_MODEL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Smart truncation keeping head, tail, and error-bearing lines with explicit omission counts.
+///
+/// Guarantees the returned string byte length is strictly `<= max_bytes`.
 #[must_use]
 pub fn smart_truncate(input: &str, max_bytes: usize) -> (String, bool) {
     if input.len() <= max_bytes {
         return (input.to_string(), false);
     }
+    if max_bytes == 0 {
+        return (String::new(), true);
+    }
     let lines: Vec<&str> = input.lines().collect();
     if lines.len() <= 12 {
-        let mut end = max_bytes.min(input.len());
-        while end > 0 && !input.is_char_boundary(end) {
-            end -= 1;
+        let marker = format!("\n… (truncated to {max_bytes} bytes) …");
+        if max_bytes <= marker.len() {
+            return (truncate_bytes_utf8(input, max_bytes).to_string(), true);
         }
-        return (
-            format!("{}\n… (truncated to {max_bytes} bytes) …", &input[..end]),
-            true,
-        );
+        let budget = max_bytes - marker.len();
+        let prefix = truncate_bytes_utf8(input, budget);
+        return (format!("{prefix}{marker}"), true);
     }
 
     let head_count = 8.min(lines.len());
@@ -59,7 +68,11 @@ pub fn smart_truncate(input: &str, max_bytes: usize) -> (String, bool) {
     for (i, line) in lines.iter().enumerate() {
         if keep[i] {
             if omitted > 0 {
-                out.push_str(&format!("… {omitted} lines omitted …\n"));
+                let marker = format!("… {omitted} lines omitted …\n");
+                if out.len() + marker.len() > max_bytes {
+                    break;
+                }
+                out.push_str(&marker);
                 omitted = 0;
             }
             let cap = if i < tail_start {
@@ -74,15 +87,14 @@ pub fn smart_truncate(input: &str, max_bytes: usize) -> (String, bool) {
             if out.len() >= max_bytes {
                 break;
             }
-            let avail = max_bytes.saturating_sub(out.len() + 1);
-            if line.len() > avail {
-                let mut end = avail;
-                while end > 0 && !line.is_char_boundary(end) {
-                    end -= 1;
+            let avail = max_bytes.saturating_sub(out.len());
+            if line.len() + 1 > avail {
+                let ellipsis = "…";
+                let slice_budget = avail.saturating_sub(ellipsis.len());
+                if slice_budget > 0 {
+                    out.push_str(truncate_bytes_utf8(line, slice_budget));
+                    out.push_str(ellipsis);
                 }
-                out.push_str(&line[..end]);
-                out.push('…');
-                out.push('\n');
                 break;
             }
             out.push_str(line);
@@ -92,10 +104,26 @@ pub fn smart_truncate(input: &str, max_bytes: usize) -> (String, bool) {
         }
     }
     if omitted > 0 {
-        out.push_str(&format!("… {omitted} lines omitted …\n"));
+        let marker = format!("… {omitted} lines omitted …");
+        if out.len() + marker.len() <= max_bytes {
+            out.push_str(&marker);
+        }
     }
 
-    (out.trim_end().to_string(), true)
+    let trimmed = out.trim_end();
+    if trimmed.len() <= max_bytes {
+        (trimmed.to_string(), true)
+    } else {
+        (truncate_bytes_utf8(trimmed, max_bytes).to_string(), true)
+    }
+}
+
+fn truncate_bytes_utf8(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn is_error_line(line: &str) -> bool {
@@ -185,7 +213,7 @@ pub fn compact_deterministic(
 }
 
 /// Compact old turns using `provider` with the §11 prompt, falling back cleanly to
-/// [`compact_deterministic`] on any provider error or empty output.
+/// [`compact_deterministic`] on any provider error, timeout, or empty output.
 pub async fn compact_with_model(
     provider: &dyn LlmProvider,
     messages: &[Message],
@@ -194,8 +222,18 @@ pub async fn compact_with_model(
     target_tokens: usize,
 ) -> String {
     let fallback = compact_deterministic(messages, goal_verbatim, plan_verbatim, target_tokens);
+    let mut header = format!("GOAL: {}\n", goal_verbatim.trim());
+    if let Some(plan) = plan_verbatim {
+        header.push_str(&format!("PLAN: {}\n", plan.trim()));
+    }
+    let header_tokens = estimate_tokens(&header).tokens;
+    let body_budget = target_tokens.saturating_sub(header_tokens + 4);
+    if body_budget == 0 {
+        return fallback;
+    }
+
     let prompt = format!(
-        "Summarize the conversation so far for yourself, in under {target_tokens} tokens.\n\
+        "Summarize the conversation so far for yourself, in under {body_budget} tokens.\n\
          Keep: the goal, decisions made, constraints discovered, files changed (with one line each), unresolved errors, next steps.\n\
          Drop: chit-chat, repeated tool output, abandoned approaches (mention in one line if they failed).\n\
          Reply with plain text bullets only.\n\n\
@@ -203,35 +241,34 @@ pub async fn compact_with_model(
     );
     let req = CompletionRequest {
         messages: vec![Message::text(Role::User, prompt)],
-        max_tokens: (target_tokens as u32).clamp(64, 512),
+        max_tokens: (body_budget as u32).clamp(64, 512),
         temperature: 0.0,
         ..CompletionRequest::default()
     };
-    let Ok(mut stream) = provider.complete(req).await else {
+
+    let result = tokio::time::timeout(COMPACT_MODEL_TIMEOUT, async {
+        let mut stream = provider.complete(req).await.ok()?;
+        let mut summary = String::new();
+        while let Some(ev) = stream.next().await {
+            match ev {
+                Ok(StreamEvent::TextDelta(t)) => summary.push_str(&t),
+                Ok(StreamEvent::Done { .. }) => break,
+                Err(_) | Ok(StreamEvent::Error(_)) => return None,
+                Ok(_) => {}
+            }
+        }
+        Some(summary)
+    })
+    .await;
+
+    let Some(Some(summary)) = result.ok() else {
         return fallback;
     };
-    let mut summary = String::new();
-    while let Some(ev) = stream.next().await {
-        match ev {
-            Ok(StreamEvent::TextDelta(t)) => summary.push_str(&t),
-            Ok(StreamEvent::Done { .. }) => break,
-            Err(_) | Ok(StreamEvent::Error(_)) => return fallback,
-            Ok(_) => {}
-        }
-    }
     let trimmed = summary.trim();
     if trimmed.is_empty() {
         fallback
     } else {
-        let mut combined = format!("GOAL: {}\n", goal_verbatim.trim());
-        if let Some(plan) = plan_verbatim {
-            combined.push_str(&format!("PLAN: {}\n", plan.trim()));
-        }
-        combined.push_str(&trim_to_token_cap(
-            trimmed,
-            target_tokens.saturating_sub(32),
-        ));
-        combined
+        format!("{header}{}", trim_to_token_cap(trimmed, body_budget))
     }
 }
 

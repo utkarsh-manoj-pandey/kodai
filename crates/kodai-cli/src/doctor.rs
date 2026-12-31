@@ -94,14 +94,49 @@ impl DoctorReport {
 /// Run all registered M00-M03 probes.
 #[must_use]
 pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
+    let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
+    let resolved_engine = mgr.resolve_engine(None, true).ok();
+    let engine_bin = resolved_engine.as_ref().map(|r| r.binary.clone());
+    let hardware = probe_hardware(engine_bin.as_deref());
+    let installed_backends: Vec<BackendKind> = mgr
+        .load_registry()
+        .map(|r| r.installed.into_iter().map(|e| e.backend).collect())
+        .unwrap_or_default();
+    let recommended_backend =
+        recommend_backend(&hardware.devices, &installed_backends, std::env::consts::OS);
+
+    let mut sys = System::new();
+    sys.refresh_memory();
+    sys.refresh_cpu_all();
+    let ram_total_mb = sys.total_memory() / (1024 * 1024);
+    let ram_avail_mb = sys.available_memory() / (1024 * 1024);
+    let cpu_cores = sys.cpus().len();
+    let cpu_brand = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
+
     let probes: Vec<Box<dyn Probe>> = vec![
         Box::new(OsArchProbe),
         Box::new(ShellProbe),
         Box::new(GitProbe),
-        Box::new(RamProbe),
-        Box::new(CpuProbe),
-        Box::new(EngineProbe),
-        Box::new(GpuProbe),
+        Box::new(RamProbe {
+            total_mb: ram_total_mb,
+            avail_mb: ram_avail_mb,
+        }),
+        Box::new(CpuProbe {
+            cores: cpu_cores,
+            brand: cpu_brand,
+        }),
+        Box::new(EngineProbe {
+            resolved: resolved_engine,
+        }),
+        Box::new(GpuProbe {
+            hardware: hardware.clone(),
+            recommended_backend,
+        }),
         Box::new(IndexProbe),
         Box::new(GovernorProbe),
         Box::new(ConfigProbe),
@@ -113,20 +148,6 @@ pub async fn run_all(ctx: &ProbeCtx) -> DoctorReport {
         results.push(probe_default_provider(ctx).await);
     }
     let gpu = if ctx.check_gpu {
-        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
-        let engine_bin = mgr.resolve_engine(None, true).ok().map(|r| r.binary);
-        let hardware = probe_hardware(engine_bin.as_deref());
-        let installed_backends = mgr
-            .load_registry()
-            .map(|r| {
-                r.installed
-                    .into_iter()
-                    .map(|e| e.backend)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let recommended_backend =
-            recommend_backend(&hardware.devices, &installed_backends, std::env::consts::OS);
         Some(GpuSummary {
             hardware,
             installed_backends,
@@ -183,6 +204,37 @@ async fn probe_default_provider(ctx: &ProbeCtx) -> ProbeResult {
         .filter(|m| !m.is_empty())
         .or_else(|| std::env::var("KODAI_MODEL").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
+    if let Some(p) = p_cfg {
+        if matches!(p.provider_type.as_str(), "anthropic" | "gemini") {
+            return ProbeResult {
+                name: "providers",
+                status: ProbeStatus::Unsupported,
+                detail: format!(
+                    "provider type '{}' for '{default_key}' is not implemented yet (scheduled for M09)",
+                    p.provider_type
+                ),
+                fix: Some("Use an `openai-compatible` or `local-engine` provider.".to_string()),
+            };
+        }
+        if p.api_key_ref
+            .as_deref()
+            .is_some_and(|r| r.starts_with("keychain:"))
+            && std::env::var("KODAI_API_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .is_none()
+        {
+            return ProbeResult {
+                name: "providers",
+                status: ProbeStatus::Warn,
+                detail: format!(
+                    "OS keychain lookup for '{default_key}' is not implemented yet (scheduled for M09)"
+                ),
+                fix: Some("Set `KODAI_API_KEY` or change `api_key_ref` to `env:<VAR_NAME>`.".to_string()),
+            };
+        }
+    }
+
     let api_key = std::env::var("KODAI_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
@@ -368,46 +420,42 @@ impl Probe for GitProbe {
     }
 }
 
-struct RamProbe;
+struct RamProbe {
+    total_mb: u64,
+    avail_mb: u64,
+}
 impl Probe for RamProbe {
     fn name(&self) -> &'static str {
         "ram"
     }
 
     fn run(&self, _ctx: &ProbeCtx) -> ProbeResult {
-        let mut sys = System::new();
-        sys.refresh_memory();
-        let total_mb = sys.total_memory() / (1024 * 1024);
-        let avail_mb = sys.available_memory() / (1024 * 1024);
         ProbeResult {
             name: self.name(),
             status: ProbeStatus::Ok,
-            detail: format!("{avail_mb} MiB available / {total_mb} MiB total"),
+            detail: format!(
+                "{} MiB available / {} MiB total",
+                self.avail_mb, self.total_mb
+            ),
             fix: None,
         }
     }
 }
 
-struct CpuProbe;
+struct CpuProbe {
+    cores: usize,
+    brand: String,
+}
 impl Probe for CpuProbe {
     fn name(&self) -> &'static str {
         "cpu"
     }
 
     fn run(&self, _ctx: &ProbeCtx) -> ProbeResult {
-        let mut sys = System::new();
-        sys.refresh_cpu_all();
-        let cores = sys.cpus().len();
-        let brand = sys
-            .cpus()
-            .first()
-            .map(|c| c.brand().trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| std::env::consts::ARCH.to_string());
         ProbeResult {
             name: self.name(),
             status: ProbeStatus::Ok,
-            detail: format!("{cores} logical core(s) — {brand}"),
+            detail: format!("{} logical core(s) — {}", self.cores, self.brand),
             fix: None,
         }
     }
@@ -470,9 +518,28 @@ impl Probe for WritableDirsProbe {
             ("data", &ctx.paths.data),
             ("cache", &ctx.paths.cache),
             ("state", &ctx.paths.state),
+            ("runtime", &ctx.paths.runtime),
         ];
         for (label, dir) in dirs {
             if let Err(err) = std::fs::create_dir_all(dir) {
+                return ProbeResult {
+                    name: self.name(),
+                    status: ProbeStatus::Fail,
+                    detail: format!("{label} dir '{}' is not writable: {err}", dir.display()),
+                    fix: Some(format!(
+                        "Check permissions or override via KODAI_{}_DIR.",
+                        label.to_ascii_uppercase()
+                    )),
+                };
+            }
+            let probe_file = dir.join(format!(".kodai-write-test-{}", std::process::id()));
+            let writable = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe_file)
+                .and_then(|_| std::fs::remove_file(&probe_file));
+            if let Err(err) = writable {
+                let _ = std::fs::remove_file(&probe_file);
                 return ProbeResult {
                     name: self.name(),
                     status: ProbeStatus::Fail,
@@ -493,16 +560,17 @@ impl Probe for WritableDirsProbe {
     }
 }
 
-struct EngineProbe;
+struct EngineProbe {
+    resolved: Option<kodai_engine::ResolvedEngine>,
+}
 impl Probe for EngineProbe {
     fn name(&self) -> &'static str {
         "engine"
     }
 
-    fn run(&self, ctx: &ProbeCtx) -> ProbeResult {
-        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
-        match mgr.resolve_engine(None, true) {
-            Ok(resolved) => match EngineFlags::verify_help(&resolved.binary) {
+    fn run(&self, _ctx: &ProbeCtx) -> ProbeResult {
+        match &self.resolved {
+            Some(resolved) => match EngineFlags::verify_help(&resolved.binary) {
                 Ok(flags) => ProbeResult {
                     name: self.name(),
                     status: ProbeStatus::Ok,
@@ -522,7 +590,7 @@ impl Probe for EngineProbe {
                     fix: Some("Run `kodai engine install cpu` to install a pinned engine build.".to_string()),
                 },
             },
-            Err(_) => ProbeResult {
+            None => ProbeResult {
                 name: self.name(),
                 status: ProbeStatus::Warn,
                 detail: "no managed engine or `llama-server` on PATH".to_string(),
@@ -532,29 +600,46 @@ impl Probe for EngineProbe {
     }
 }
 
-struct GpuProbe;
+struct GpuProbe {
+    hardware: HardwareReport,
+    recommended_backend: BackendKind,
+}
 impl Probe for GpuProbe {
     fn name(&self) -> &'static str {
         "gpu"
     }
 
-    fn run(&self, ctx: &ProbeCtx) -> ProbeResult {
-        let mgr = EngineManager::new(&ctx.paths.data, &ctx.paths.cache);
-        let engine_bin = mgr.resolve_engine(None, true).ok().map(|r| r.binary);
-        let hw = probe_hardware(engine_bin.as_deref());
-        let installed: Vec<BackendKind> = mgr
-            .load_registry()
-            .map(|r| r.installed.into_iter().map(|e| e.backend).collect())
-            .unwrap_or_default();
-        let rec = recommend_backend(&hw.devices, &installed, std::env::consts::OS);
-        let hw_gpu_count = hw.devices.iter().filter(|d| !d.is_software).count();
+    fn run(&self, _ctx: &ProbeCtx) -> ProbeResult {
+        let hw_gpu_count = self
+            .hardware
+            .devices
+            .iter()
+            .filter(|d| !d.is_software && d.backend != BackendKind::Cpu)
+            .count();
         let detail = if hw_gpu_count > 0 {
-            format!("{hw_gpu_count} accelerated device(s) detected; recommended backend: {rec}")
+            format!(
+                "{hw_gpu_count} accelerated device(s) detected; recommended backend: {}",
+                self.recommended_backend
+            )
         } else {
-            format!("no accelerated GPU device detected; using {rec} fallback")
+            format!(
+                "no accelerated GPU device detected; using {} fallback",
+                self.recommended_backend
+            )
         };
-        let fix = hw.diagnostics.first().map(|d| d.fix.clone());
-        let status = if hw.diagnostics.is_empty() || hw_gpu_count > 0 {
+        let fix = if self.hardware.diagnostics.is_empty() {
+            None
+        } else {
+            Some(
+                self.hardware
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("[{}] {}", d.id, d.fix))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        };
+        let status = if self.hardware.diagnostics.is_empty() {
             ProbeStatus::Ok
         } else {
             ProbeStatus::Warn

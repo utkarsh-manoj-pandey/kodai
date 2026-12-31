@@ -17,7 +17,7 @@ pub struct ModelRecommendation {
     pub estimated_weights_mb: u64,
     /// Estimated KV cache footprint in MiB at `ctx_size` and `kv_cache_type`.
     pub estimated_kv_mb: u64,
-    /// Total estimated inference footprint (weights + KV + ~256 MiB runtime overhead) in MiB.
+    /// Total estimated inference footprint (weights + KV + ~512 MiB runtime overhead) in MiB.
     pub estimated_total_mb: u64,
     /// Whether the model comfortably fits within available RAM + VRAM.
     pub fits_in_memory: bool,
@@ -35,18 +35,24 @@ pub fn bits_per_weight(quant: Option<&str>) -> f64 {
         16.0
     } else if q.contains("Q8") {
         8.5
+    } else if q.contains("F8_E4M3") || q.contains("FP8") {
+        8.0
     } else if q.contains("Q6") {
         6.56
-    } else if q.contains("Q5") {
+    } else if q.contains("Q5_0") || q.contains("Q5_1") || q.contains("Q5") {
         5.5
     } else if q.contains("Q4_K_M") || q.contains("Q4_K_S") || q.contains("Q4_1") {
         4.8
-    } else if q.contains("Q4_0") || q.contains("IQ4") {
+    } else if q.contains("IQ4_NL") || q.contains("Q4_0") || q.contains("IQ4") {
         4.5
-    } else if q.contains("Q3") {
+    } else if q.contains("IQ3") || q.contains("Q3") {
         3.5
     } else if q.contains("Q2") || q.contains("IQ2") {
         2.6
+    } else if q.contains("TQ2") {
+        2.1
+    } else if q.contains("IQ1") || q.contains("TQ1") {
+        1.7
     } else {
         4.8
     }
@@ -58,8 +64,10 @@ pub fn kv_bytes_per_element(kv_type: &str) -> f64 {
     match kv_type.trim().to_ascii_lowercase().as_str() {
         "f32" => 4.0,
         "f16" | "bf16" => 2.0,
+        "f8_e4m3" => 1.0,
         "q8_0" => 1.06,
-        "q4_0" | "q4_1" => 0.56,
+        "q5_0" | "q5_1" => 0.69,
+        "q4_0" | "q4_1" | "iq4_nl" => 0.56,
         _ => 2.0,
     }
 }
@@ -101,7 +109,9 @@ pub fn estimate_kv_cache_bytes(
 
 /// Compute recommended `(ctx_size, ngl, kv_cache_type)` given host RAM, GPU VRAM, and GGUF metadata.
 ///
-/// Automatically detects Apple Silicon / shared unified memory so RAM and VRAM are not double-counted.
+/// Defaults `unified_memory` to `true` only on Apple Silicon (`macos/aarch64`) so discrete
+/// GPUs with VRAM >= system RAM (e.g., 16 GiB RAM + RTX 4090) are not misclassified.
+/// For Linux/Windows APUs with shared memory, call [`recommend_with_topology`] with `unified_memory = true`.
 #[must_use]
 pub fn recommend(
     sys_ram_total_mb: u64,
@@ -109,8 +119,7 @@ pub fn recommend(
     vram_free_mb: Option<u64>,
     meta: &GgufMetadata,
 ) -> ModelRecommendation {
-    let unified = cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || vram_free_mb.is_some_and(|v| sys_ram_total_mb > 0 && v >= sys_ram_total_mb * 9 / 10);
+    let unified = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     recommend_with_topology(
         sys_ram_total_mb,
         sys_ram_avail_mb,
@@ -136,7 +145,8 @@ pub fn recommend_with_topology(
     let n_layers = meta.block_count.unwrap_or(32).max(1);
     let n_kv_heads = meta.head_count_kv.or(meta.head_count).unwrap_or(8).max(1);
     let head_dim = meta.head_dim.unwrap_or(128).max(32);
-    let max_model_ctx = meta.context_length.unwrap_or(32_768).max(2048);
+    let max_model_ctx = meta.context_length.filter(|&c| c > 0).unwrap_or(32_768);
+    let min_ctx = 2048_u32.min(max_model_ctx);
 
     // Choose baseline context + KV type based on available memory (avoiding double-counting unified pools).
     let combined_avail_mb = if unified_memory {
@@ -173,8 +183,8 @@ pub fn recommend_with_topology(
         kv_mb = estimate_kv_cache_bytes(n_layers, n_kv_heads, head_dim, ctx_size, &kv_type_str)
             .div_ceil(1024 * 1024);
     }
-    while ctx_size > 2048 && weights_mb + kv_mb + overhead_mb > soft_limit_mb {
-        ctx_size /= 2;
+    while ctx_size > min_ctx && weights_mb + kv_mb + overhead_mb > soft_limit_mb {
+        ctx_size = (ctx_size / 2).max(min_ctx);
         kv_mb = estimate_kv_cache_bytes(n_layers, n_kv_heads, head_dim, ctx_size, &kv_type_str)
             .div_ceil(1024 * 1024);
     }
@@ -296,5 +306,23 @@ mod tests {
         let rec_uni = recommend_with_topology(8 * 1024, 4 * 1024, Some(4 * 1024), &meta, true);
         assert!(!rec_uni.fits_in_memory);
         assert_eq!(rec_uni.kv_cache_type, "q4_0");
+
+        // 16 GiB RAM + 24 GiB discrete GPU must NOT be misclassified as unified memory.
+        let rec_discrete =
+            recommend_with_topology(16 * 1024, 12 * 1024, Some(24 * 1024), &meta, false);
+        assert!(rec_discrete.fits_in_memory);
+        assert_eq!(rec_discrete.ngl, 28);
+
+        // Model with advertised ctx_length < 2048 must not be inflated to 2048.
+        let mut small_ctx_meta = meta;
+        small_ctx_meta.context_length = Some(1024);
+        let rec_small = recommend_with_topology(
+            32 * 1024,
+            24 * 1024,
+            Some(24 * 1024),
+            &small_ctx_meta,
+            false,
+        );
+        assert_eq!(rec_small.ctx_size, 1024);
     }
 }

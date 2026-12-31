@@ -19,7 +19,6 @@ kodai-providers = { path = "../kodai-providers" }
 kodai-safety = { path = "../kodai-safety" }
 kodai-shadow = { path = "../kodai-shadow" }
 kodai-tools = { path = "../kodai-tools" }
-kodai-verify = { path = "../kodai-verify" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

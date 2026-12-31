@@ -2,12 +2,15 @@
 //! bounded queues, pause/throttle control (K1 hook), and binary/size caps.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
+use kodai_safety::{open_verified_read, resolve, Access, Workspace};
 use serde::{Deserialize, Serialize};
 
 use crate::error::IndexError;
@@ -95,6 +98,44 @@ pub struct IndexReport {
     pub paused: bool,
 }
 
+fn open_safety_workspace(workspace_root: &Path) -> Result<Workspace, IndexError> {
+    Workspace::new(workspace_root.to_path_buf()).map_err(|e| IndexError::Io {
+        op: "initialize safety workspace",
+        path: workspace_root.to_path_buf(),
+        source: std::io::Error::other(e.to_string()),
+    })
+}
+
+fn build_gitignore(workspace_root: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(workspace_root);
+    for ignore_name in [".gitignore", ".kodaiignore"] {
+        let ignore_path = workspace_root.join(ignore_name);
+        if ignore_path.is_file() {
+            let _ = builder.add(&ignore_path);
+        }
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".kodai"
+            | "target"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "dist"
+            | "build"
+            | "__pycache__"
+    )
+}
+
+fn is_ignored_rel_path(rel_norm: &str) -> bool {
+    rel_norm.split('/').any(is_ignored_dir_name)
+}
+
 /// Perform a full incremental scan of `workspace_root` into `store`.
 pub fn index_workspace(
     workspace_root: &Path,
@@ -102,31 +143,20 @@ pub fn index_workspace(
     cfg: &IndexerConfig,
     controller: &IndexController,
 ) -> Result<IndexReport, IndexError> {
+    let ws = open_safety_workspace(workspace_root)?;
     let mut report = IndexReport::default();
     let mut live_paths = HashSet::new();
     let mut batch: Vec<OwnedFileUpsert> = Vec::with_capacity(UPSERT_BATCH_SIZE);
 
-    let mut walker = WalkBuilder::new(workspace_root);
+    let mut walker = WalkBuilder::new(&ws.root);
     walker
         .hidden(false)
         .require_git(false)
         .add_custom_ignore_filename(".kodaiignore")
         .filter_entry(|e| {
-            let name = e.file_name();
-            !matches!(
-                name.to_str(),
-                Some(
-                    ".git"
-                        | ".kodai"
-                        | "target"
-                        | "node_modules"
-                        | ".venv"
-                        | "venv"
-                        | "dist"
-                        | "build"
-                        | "__pycache__"
-                )
-            )
+            e.file_name()
+                .to_str()
+                .is_none_or(|n| !is_ignored_dir_name(n))
         });
 
     for entry in walker.build().flatten() {
@@ -139,14 +169,17 @@ pub fn index_workspace(
             continue;
         }
         let abs = entry.path();
-        let Ok(rel) = abs.strip_prefix(workspace_root) else {
+        let Ok(rel) = abs.strip_prefix(&ws.root) else {
             continue;
         };
+        if rel.components().any(|c| matches!(c, Component::ParentDir)) {
+            continue;
+        }
         let rel_norm = normalize_rel_path(rel);
         live_paths.insert(rel_norm.clone());
         report.files_seen += 1;
 
-        match prepare_single_file(abs, &rel_norm, store, cfg)? {
+        match prepare_single_file(&ws, abs, &rel_norm, None, store, cfg)? {
             PreparedFile::Updated(item) => {
                 batch.push(item);
                 report.files_updated += 1;
@@ -183,7 +216,7 @@ pub enum FileIndexStatus {
     Updated,
     /// File hash/metadata matched existing index row.
     Unchanged,
-    /// File was oversized or binary and skipped.
+    /// File was oversized, ignored, protected, or binary and skipped.
     Skipped,
     /// File no longer exists and was removed from the index.
     Removed,
@@ -196,15 +229,84 @@ pub fn index_path(
     store: &mut IndexStore,
     cfg: &IndexerConfig,
 ) -> Result<FileIndexStatus, IndexError> {
-    let Ok(rel) = abs_path.strip_prefix(workspace_root) else {
+    let ws = open_safety_workspace(workspace_root)?;
+    let gitignore = build_gitignore(&ws.root);
+    let Some(rel_norm) = rel_within_workspace(workspace_root, &ws.root, abs_path) else {
         return Ok(FileIndexStatus::Skipped);
     };
-    let rel_norm = normalize_rel_path(rel);
-    let status = index_single_file(workspace_root, abs_path, &rel_norm, store, cfg)?;
+    let status = index_single_file(&ws, abs_path, &rel_norm, Some(&gitignore), store, cfg)?;
     if matches!(status, FileIndexStatus::Updated | FileIndexStatus::Removed) {
         let _ = store.resolve_imports()?;
     }
     Ok(status)
+}
+
+/// Incrementally index a batch of paths and run `resolve_imports()` once if anything changed.
+///
+/// Returns the number of files updated or removed.
+pub fn index_paths_batch(
+    workspace_root: &Path,
+    abs_paths: &[PathBuf],
+    store: &mut IndexStore,
+    cfg: &IndexerConfig,
+) -> Result<usize, IndexError> {
+    if abs_paths.is_empty() {
+        return Ok(0);
+    }
+    let ws = open_safety_workspace(workspace_root)?;
+    let gitignore = build_gitignore(&ws.root);
+    let mut batch: Vec<OwnedFileUpsert> =
+        Vec::with_capacity(abs_paths.len().min(UPSERT_BATCH_SIZE));
+    let mut changed = 0usize;
+
+    for abs_path in abs_paths {
+        let Some(rel_norm) = rel_within_workspace(workspace_root, &ws.root, abs_path) else {
+            continue;
+        };
+        match prepare_single_file(&ws, abs_path, &rel_norm, Some(&gitignore), store, cfg)? {
+            PreparedFile::Updated(item) => {
+                batch.push(item);
+                changed += 1;
+                if batch.len() >= UPSERT_BATCH_SIZE {
+                    store.upsert_batch(&batch)?;
+                    batch.clear();
+                }
+            }
+            PreparedFile::Removed => {
+                if store.delete_file(&rel_norm)? {
+                    changed += 1;
+                }
+            }
+            PreparedFile::Unchanged | PreparedFile::Skipped => {}
+        }
+    }
+
+    if !batch.is_empty() {
+        store.upsert_batch(&batch)?;
+    }
+    if changed > 0 {
+        let _ = store.resolve_imports()?;
+    }
+    Ok(changed)
+}
+
+fn rel_within_workspace(
+    workspace_root: &Path,
+    canon_root: &Path,
+    abs_path: &Path,
+) -> Option<String> {
+    let rel = abs_path
+        .strip_prefix(canon_root)
+        .or_else(|_| abs_path.strip_prefix(workspace_root))
+        .ok()?;
+    if rel.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let rel_norm = normalize_rel_path(rel);
+    if rel_norm.is_empty() {
+        return None;
+    }
+    Some(rel_norm)
 }
 
 enum PreparedFile {
@@ -215,22 +317,49 @@ enum PreparedFile {
 }
 
 fn prepare_single_file(
+    ws: &Workspace,
     abs_path: &Path,
     rel_norm: &str,
+    gitignore: Option<&Gitignore>,
     store: &IndexStore,
     cfg: &IndexerConfig,
 ) -> Result<PreparedFile, IndexError> {
-    if !abs_path.exists() {
-        return Ok(PreparedFile::Removed);
-    }
-    let meta = std::fs::metadata(abs_path).map_err(|source| IndexError::Io {
-        op: "stat file",
-        path: abs_path.to_path_buf(),
-        source,
-    })?;
-    if !meta.is_file() {
+    if rel_norm.split('/').any(|p| p == "..") {
         return Ok(PreparedFile::Skipped);
     }
+
+    // Use symlink_metadata first so symlinks and non-regular files are rejected without following them.
+    let meta = match std::fs::symlink_metadata(abs_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PreparedFile::Removed);
+        }
+        Err(source) => {
+            return Err(IndexError::Io {
+                op: "lstat file",
+                path: abs_path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Ok(PreparedFile::Skipped);
+    }
+    if is_ignored_rel_path(rel_norm) {
+        return Ok(PreparedFile::Skipped);
+    }
+    if let Some(gi) = gitignore {
+        let rel_path = ws.root.join(rel_norm);
+        if gi.matched_path_or_any_parents(&rel_path, false).is_ignore() {
+            return Ok(PreparedFile::Skipped);
+        }
+    }
+
+    // Verify canonical containment inside workspace_root and ProtectedPaths.
+    let Ok(safe) = resolve(ws, rel_norm, Access::Read) else {
+        return Ok(PreparedFile::Skipped);
+    };
+
     let size = meta.len();
     if size > cfg.max_file_bytes {
         return Ok(PreparedFile::Skipped);
@@ -239,29 +368,44 @@ fn prepare_single_file(
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
     let existing = store.get_file(rel_norm)?;
     if let Some(ref prev) = existing {
-        if prev.size == size && prev.mtime == mtime {
+        // Re-hash when `prev.mtime >= prev.indexed_at` to eliminate same-tick timestamp races.
+        if prev.size == size && prev.mtime == mtime && prev.mtime < prev.indexed_at {
             return Ok(PreparedFile::Unchanged);
         }
     }
 
-    let bytes = std::fs::read(abs_path).map_err(|source| IndexError::Io {
-        op: "read file for indexing",
-        path: abs_path.to_path_buf(),
-        source,
-    })?;
+    let Ok(file) = open_verified_read(&safe) else {
+        return Ok(PreparedFile::Skipped);
+    };
+    let mut bytes = Vec::with_capacity(size.min(cfg.max_file_bytes) as usize);
+    file.take(cfg.max_file_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| IndexError::Io {
+            op: "read file for indexing",
+            path: safe.as_path().to_path_buf(),
+            source,
+        })?;
+    if bytes.len() as u64 > cfg.max_file_bytes {
+        return Ok(PreparedFile::Skipped);
+    }
     if is_binary_bytes(&bytes) {
         return Ok(PreparedFile::Skipped);
     }
 
+    let actual_size = bytes.len() as u64;
     let digest = blake3::hash(&bytes);
     let hash_bytes: [u8; 32] = *digest.as_bytes();
     if let Some(ref prev) = existing {
-        if prev.hash.as_slice() == hash_bytes.as_slice() {
+        if prev.hash.as_slice() == hash_bytes.as_slice()
+            && prev.size == actual_size
+            && prev.mtime == mtime
+            && prev.mtime < prev.indexed_at
+        {
             return Ok(PreparedFile::Unchanged);
         }
     }
@@ -271,7 +415,7 @@ fn prepare_single_file(
         Err(_) => return Ok(PreparedFile::Skipped),
     };
 
-    let lang = LanguageId::from_path(abs_path);
+    let lang = LanguageId::from_path(safe.as_path());
     let extraction = match lang {
         Some(l) => extract_file(l, text)?,
         None => Default::default(),
@@ -279,13 +423,13 @@ fn prepare_single_file(
     let fts_slice = truncate_utf8(text, cfg.max_fts_bytes).to_string();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
     Ok(PreparedFile::Updated(OwnedFileUpsert {
         rel_path: rel_norm.to_string(),
         lang: lang.map(LanguageId::as_str),
-        size,
+        size: actual_size,
         mtime,
         hash: hash_bytes,
         indexed_at: now,
@@ -296,13 +440,14 @@ fn prepare_single_file(
 }
 
 fn index_single_file(
-    _workspace_root: &Path,
+    ws: &Workspace,
     abs_path: &Path,
     rel_norm: &str,
+    gitignore: Option<&Gitignore>,
     store: &mut IndexStore,
     cfg: &IndexerConfig,
 ) -> Result<FileIndexStatus, IndexError> {
-    match prepare_single_file(abs_path, rel_norm, store, cfg)? {
+    match prepare_single_file(ws, abs_path, rel_norm, gitignore, store, cfg)? {
         PreparedFile::Updated(item) => {
             store.upsert_file(&FileUpsert {
                 rel_path: &item.rel_path,

@@ -20,7 +20,9 @@ use kodai_core::{
     Paths, SessionStore, TerminalApprovalHandler,
 };
 use kodai_ledger::{read_audit_records, verify_audit_dir, AuditLog};
-use kodai_providers::{CapabilityProfile, OpenAiCompatConfig, OpenAiCompatProvider};
+use kodai_providers::{
+    is_loopback_url, CapabilityProfile, OpenAiCompatConfig, OpenAiCompatProvider,
+};
 use kodai_safety::{Budget, KillSwitch};
 use kodai_shadow::CheckpointManager;
 use kodai_tools::ToolRegistry;
@@ -86,6 +88,8 @@ pub enum RunMode {
     Ask,
     /// Read-only planning mode.
     Plan,
+    /// Autonomous execution within policy and budget limits.
+    Auto,
 }
 
 impl From<RunMode> for Mode {
@@ -93,6 +97,7 @@ impl From<RunMode> for Mode {
         match value {
             RunMode::Ask => Self::Ask,
             RunMode::Plan => Self::Plan,
+            RunMode::Auto => Self::Auto,
         }
     }
 }
@@ -113,7 +118,7 @@ pub enum Command {
         /// Override maximum agent steps.
         #[arg(long)]
         max_steps: Option<u32>,
-        /// Operating mode (`ask` or `plan`).
+        /// Operating mode (`ask`, `plan`, or `auto`).
         #[arg(long, value_enum)]
         mode: Option<RunMode>,
         /// Non-interactive approval policy file (`allow_all`).
@@ -472,7 +477,7 @@ pub async fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Some(Command::Session { action }) => {
-            run_session_action(action, &paths, workspace.as_deref(), cli.portable).await
+            run_session_action(action, &paths, cli.workspace.as_deref(), cli.portable).await
         }
         Some(Command::Doctor {
             json,
@@ -583,7 +588,16 @@ async fn run_task(
     prior_messages: Option<Vec<kodai_providers::Message>>,
 ) -> Result<i32> {
     let approval: Box<dyn ApprovalHandler> = if let Some(policy_path) = yes_policy {
-        let content = std::fs::read_to_string(policy_path)?;
+        use std::io::Read;
+        let file = std::fs::File::open(policy_path)?;
+        let mut content = String::new();
+        file.take(1025).read_to_string(&mut content)?;
+        if content.len() > 1024 {
+            bail!(
+                "Refusing oversized --yes-policy file '{}' (max 1024 bytes).",
+                policy_path.display()
+            );
+        }
         if content.trim().eq_ignore_ascii_case("allow_all") {
             Box::new(AutoApproveHandler)
         } else {
@@ -602,20 +616,49 @@ async fn run_task(
     let _stop_guard = kill_switch.spawn_stop_listener(&paths.state).ok();
     let cancel_token = kill_switch.token();
     let ks_sig = kill_switch.clone();
-    let _ctrlc_task = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ks_sig.trigger_interrupt();
+    let sig_cancel = cancel_token.clone();
+    let ctrlc_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = sig_cancel.cancelled() => {
+                    // Wait for a possible second Ctrl+C to force-kill child trees until task aborts.
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        ks_sig.trigger_interrupt();
+                    }
+                    break;
+                }
+                res = tokio::signal::ctrl_c() => {
+                    if res.is_ok() {
+                        ks_sig.trigger_interrupt();
+                    } else {
+                        break;
+                    }
+                }
+                _ = wait_terminate_signal() => {
+                    ks_sig.trigger_interrupt();
+                    break;
+                }
+            }
         }
     });
 
     let selected_key = provider_name.unwrap_or(&cfg.routing.default);
+    if cfg
+        .providers
+        .get(selected_key)
+        .is_some_and(|p| p.preview_before_send)
+    {
+        eprintln!(
+            "warn: providers.{selected_key}.preview_before_send is enabled, but interactive pre-send preview is scheduled for M09."
+        );
+    }
     let is_local_managed = cfg
         .providers
         .get(selected_key)
         .map(|p| p.provider_type == "local-engine")
         .unwrap_or_else(|| selected_key == "local" && cfg.engine.mode == "managed");
     if is_local_managed && cfg.engine.mode == "managed" {
-        return local_cmds::run_local_engine_task(
+        let res = local_cmds::run_local_engine_task(
             paths,
             workspace,
             cfg,
@@ -629,6 +672,8 @@ async fn run_task(
             cancel_token,
         )
         .await;
+        ctrlc_task.abort();
+        return res;
     }
 
     let provider = build_provider(cfg, provider_name, model_override)?;
@@ -636,19 +681,23 @@ async fn run_task(
     let sessions = SessionStore::new(&paths.data);
 
     let audit_dir = paths.state.join("audit");
-    let audit_log = AuditLog::open(&audit_dir).ok();
+    let audit_log = AuditLog::open(&audit_dir).map_err(|err| {
+        anyhow::anyhow!(
+            "Could not open audit log at '{}'.\nWhy: {err}\nTry: run `kodai audit verify` or check directory permissions.",
+            audit_dir.display()
+        )
+    })?;
     let ram_mb = match cfg.budget.ram_mb {
         AutoOrU64::Auto => None,
         AutoOrU64::Fixed(mb) => Some(mb),
     };
-    let mut agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions))
+    let agent = AgentLoop::new(&provider, &tools, approval.as_ref(), Some(&sessions))
         .with_budget(budget_from_config(cfg, max_steps_override))
         .with_ram_budget_mb(ram_mb)
-        .with_local_only(cfg.general.local_only);
-    if let Some(ref al) = audit_log {
-        agent = agent.with_audit_log(al);
-    }
-    let outcome = agent
+        .with_local_only(cfg.general.local_only)
+        .with_allow_cloud_fallback(cfg.routing.allow_cloud_fallback)
+        .with_audit_log(&audit_log);
+    let outcome_res = agent
         .run(
             &AgentConfig {
                 workspace: workspace.to_path_buf(),
@@ -659,7 +708,9 @@ async fn run_task(
             task,
             prior_messages,
         )
-        .await?;
+        .await;
+    ctrlc_task.abort();
+    let outcome = outcome_res?;
 
     if json_out {
         let payload = serde_json::json!({
@@ -694,20 +745,24 @@ pub(crate) fn budget_from_config(cfg: &Config, max_steps_override: Option<u32>) 
     }
 }
 
-/// Return true if `url` targets a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
-pub(crate) fn is_loopback_endpoint(url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let h = host.trim_start_matches('[').trim_end_matches(']');
-    if h.eq_ignore_ascii_case("localhost") {
-        return true;
+#[cfg(unix)]
+async fn wait_terminate_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    if let Ok(mut sig) = signal(SignalKind::terminate()) {
+        sig.recv().await;
+    } else {
+        std::future::pending::<()>().await;
     }
-    h.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(not(unix))]
+async fn wait_terminate_signal() {
+    std::future::pending::<()>().await;
+}
+
+/// Return true if `url` targets a loopback HTTP(S) host (delegated to `kodai_providers`).
+pub(crate) fn is_loopback_endpoint(url: &str) -> bool {
+    is_loopback_url(url)
 }
 
 fn build_provider(

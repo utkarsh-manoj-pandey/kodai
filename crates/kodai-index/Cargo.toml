@@ -17,10 +17,10 @@ lang-go = ["dep:tree-sitter-go"]
 [dependencies]
 blake3.workspace = true
 ignore.workspace = true
+kodai-safety = { path = "../kodai-safety" }
 notify.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

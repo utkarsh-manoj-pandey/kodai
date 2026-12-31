@@ -2,13 +2,14 @@
 //! and K4 structural edit tool (`structural_edit`).
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::io::{BufReader, Cursor, Read};
+use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use kodai_edit::{
     apply as apply_edit, compile as compile_edit, edit_intent_json_schema, EditIntent,
+    MAX_PARSE_BYTES,
 };
 use kodai_index::{
     extract_file, index_workspace, IndexController, IndexStore, IndexerConfig, LanguageId,
@@ -20,7 +21,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    RiskClass, Tool, ToolContext, ToolError, ToolOutput, MAX_READ_BYTES, MAX_TOOL_OUTPUT_BYTES,
+    decode_utf8_prefix, read_bounded_line, RiskClass, Tool, ToolContext, ToolError, ToolOutput,
+    MAX_LINE_BYTES, MAX_READ_BYTES, MAX_TOOL_OUTPUT_BYTES,
 };
 
 fn ensure_index(workspace: &Path) -> Result<IndexStore, ToolError> {
@@ -31,12 +33,15 @@ fn ensure_index(workspace: &Path) -> Result<IndexStore, ToolError> {
         message: e.to_string(),
     })?;
     if stats.files == 0 {
-        let _ = index_workspace(
+        index_workspace(
             workspace,
             &mut store,
             &IndexerConfig::default(),
             &IndexController::new(),
-        );
+        )
+        .map_err(|e| ToolError::Execution {
+            message: format!("failed to build workspace index: {e}"),
+        })?;
     }
     Ok(store)
 }
@@ -81,84 +86,100 @@ impl Tool for ReadSymbolTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
-        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        let meta = file.metadata().map_err(|e| ToolError::Execution {
-            message: format!("failed to stat '{}': {e}", parsed.path),
-        })?;
-        if meta.len() > MAX_READ_BYTES as u64 {
-            return Err(ToolError::Execution {
-                message: format!(
-                    "file '{}' exceeds {MAX_READ_BYTES} byte cap; use read_range instead",
-                    parsed.path
-                ),
-            });
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_READ_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| ToolError::Execution {
-                message: format!("failed to read '{}': {e}", parsed.path),
+        let ctx = ctx.clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<String, ToolError> {
+            let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
+            let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+                message: e.to_string(),
             })?;
-        let content = String::from_utf8(bytes.clone()).map_err(|_| ToolError::Execution {
-            message: format!("'{}' is not valid UTF-8 text", parsed.path),
-        })?;
-        let Some(lang) = LanguageId::from_path(safe.as_path()) else {
-            return Err(ToolError::Execution {
-                message: format!(
-                    "unsupported language for '{}'; use read_range instead",
-                    parsed.path
-                ),
-            });
-        };
-        let ex = extract_file(lang, &content).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        let matched: Vec<_> = ex
-            .symbols
-            .iter()
-            .filter(|s| s.name == parsed.symbol)
-            .collect();
-        if matched.is_empty() {
-            let names: Vec<_> = ex
+            let meta = file.metadata().map_err(|e| ToolError::Execution {
+                message: format!("failed to stat '{}': {e}", parsed.path),
+            })?;
+            if meta.len() > MAX_READ_BYTES as u64 {
+                return Err(ToolError::Execution {
+                    message: format!(
+                        "file '{}' exceeds {MAX_READ_BYTES} byte cap; use read_range instead",
+                        parsed.path
+                    ),
+                });
+            }
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            file.take(MAX_READ_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| ToolError::Execution {
+                    message: format!("failed to read '{}': {e}", parsed.path),
+                })?;
+            if bytes.len() > MAX_READ_BYTES {
+                return Err(ToolError::Execution {
+                    message: format!(
+                        "file '{}' grew beyond {MAX_READ_BYTES} byte cap while reading; use read_range instead",
+                        parsed.path
+                    ),
+                });
+            }
+            let content = String::from_utf8(bytes.clone()).map_err(|_| ToolError::Execution {
+                message: format!("'{}' is not valid UTF-8 text", parsed.path),
+            })?;
+            let Some(lang) = LanguageId::from_path(safe.as_path()) else {
+                return Err(ToolError::Execution {
+                    message: format!(
+                        "unsupported language for '{}'; use read_range instead",
+                        parsed.path
+                    ),
+                });
+            };
+            let ex = extract_file(lang, &content).map_err(|e| ToolError::Execution {
+                message: e.to_string(),
+            })?;
+            let matched: Vec<_> = ex
                 .symbols
                 .iter()
-                .take(12)
-                .map(|s| s.name.as_str())
+                .filter(|s| s.name == parsed.symbol)
                 .collect();
-            return Err(ToolError::Execution {
-                message: format!(
-                    "symbol '{}' not found in '{}'. Available: {}",
-                    parsed.symbol,
-                    parsed.path,
-                    if names.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        names.join(", ")
-                    }
-                ),
-            });
-        }
-        let fp = FileFingerprint::from_bytes_and_meta(&bytes, Some(&meta));
-        ctx.mark_read_safe(&safe, fp);
-        let lines: Vec<&str> = content.lines().collect();
-        let mut out = String::new();
-        for sym in matched {
-            let start = sym.start_line.max(1) as usize;
-            let end = (sym.end_line as usize).min(lines.len());
-            out.push_str(&format!(
-                "// {} ({}, lines {start}-{end})\n",
-                sym.name, sym.kind
-            ));
-            for i in start..=end {
-                if let Some(l) = lines.get(i - 1) {
-                    out.push_str(&format!("{i:>4} | {l}\n"));
-                }
+            if matched.is_empty() {
+                let names: Vec<_> = ex
+                    .symbols
+                    .iter()
+                    .take(12)
+                    .map(|s| s.name.as_str())
+                    .collect();
+                return Err(ToolError::Execution {
+                    message: format!(
+                        "symbol '{}' not found in '{}'. Available: {}",
+                        parsed.symbol,
+                        parsed.path,
+                        if names.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            names.join(", ")
+                        }
+                    ),
+                });
             }
-            out.push('\n');
-        }
+            let fp = FileFingerprint::from_bytes_and_meta(&bytes, Some(&meta));
+            ctx.mark_read_safe(&safe, fp);
+            let lines: Vec<&str> = content.lines().collect();
+            let mut text = String::new();
+            for sym in matched {
+                let start = sym.start_line.max(1) as usize;
+                let end = (sym.end_line as usize).min(lines.len());
+                text.push_str(&format!(
+                    "// {} ({}, lines {start}-{end})\n",
+                    sym.name, sym.kind
+                ));
+                for i in start..=end {
+                    if let Some(l) = lines.get(i - 1) {
+                        text.push_str(&format!("{i:>4} | {l}\n"));
+                    }
+                }
+                text.push('\n');
+            }
+            Ok(text)
+        })
+        .await
+        .map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })??;
         Ok(ToolOutput::text(out))
     }
 }
@@ -210,35 +231,101 @@ impl Tool for ReadRangeTool {
                 message: "start_line must be >= 1 and <= end_line".to_string(),
             });
         }
-        let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
-        let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        let meta = file.metadata().map_err(|e| ToolError::Execution {
-            message: format!("failed to stat '{}': {e}", parsed.path),
-        })?;
-        if meta.len() <= MAX_READ_BYTES as u64 {
-            if let Ok(fp) = FileFingerprint::from_path(safe.as_path()) {
-                ctx.mark_read_safe(&safe, fp);
-            }
-        }
-        let reader = BufReader::with_capacity(16 * 1024, file);
-        let mut out = String::new();
-        for (idx, line_res) in reader.lines().enumerate() {
-            let line_no = idx + 1;
-            if line_no < parsed.start_line {
-                continue;
-            }
-            if line_no > parsed.end_line || out.len() >= MAX_TOOL_OUTPUT_BYTES {
-                break;
-            }
-            let line = line_res.map_err(|_| ToolError::Execution {
-                message: format!("'{}' is not valid UTF-8 text", parsed.path),
+        let ctx = ctx.clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<String, ToolError> {
+            let safe = ctx.resolve_safe(&parsed.path, Access::Read)?;
+            let mut file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+                message: e.to_string(),
             })?;
-            out.push_str(&format!("{line_no:>4} | {line}\n"));
-        }
+            let meta = file.metadata().map_err(|e| ToolError::Execution {
+                message: format!("failed to stat '{}': {e}", parsed.path),
+            })?;
+
+            // Compute fingerprint directly from the opened file handle (bounded by MAX_READ_BYTES + 1)
+            // instead of reopening by path (eliminates TOCTOU).
+            let mut text = String::new();
+            let mut line_buf = Vec::new();
+            if meta.len() <= MAX_READ_BYTES as u64 {
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                file.by_ref()
+                    .take(MAX_READ_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| ToolError::Execution {
+                        message: format!("failed to read '{}': {e}", parsed.path),
+                    })?;
+                if bytes.len() <= MAX_READ_BYTES {
+                    let fp = FileFingerprint::from_bytes_and_meta(&bytes, Some(&meta));
+                    ctx.mark_read_safe(&safe, fp);
+                }
+                let mut reader =
+                    BufReader::with_capacity(16 * 1024, Cursor::new(bytes).chain(file));
+                format_bounded_range(
+                    &mut reader,
+                    &parsed.path,
+                    parsed.start_line,
+                    parsed.end_line,
+                    &mut line_buf,
+                    &mut text,
+                )?;
+            } else {
+                let mut reader = BufReader::with_capacity(16 * 1024, file);
+                format_bounded_range(
+                    &mut reader,
+                    &parsed.path,
+                    parsed.start_line,
+                    parsed.end_line,
+                    &mut line_buf,
+                    &mut text,
+                )?;
+            }
+            Ok(text)
+        })
+        .await
+        .map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })??;
         Ok(ToolOutput::text(out))
     }
+}
+
+fn format_bounded_range<R: std::io::BufRead>(
+    reader: &mut R,
+    path: &str,
+    start_line: usize,
+    end_line: usize,
+    line_buf: &mut Vec<u8>,
+    out: &mut String,
+) -> Result<(), ToolError> {
+    let mut line_no = 0usize;
+    while let Some(truncated) =
+        read_bounded_line(reader, MAX_LINE_BYTES, line_buf).map_err(|e| ToolError::Execution {
+            message: format!("failed to read '{path}': {e}"),
+        })?
+    {
+        line_no += 1;
+        if line_no < start_line {
+            continue;
+        }
+        if line_no > end_line || out.len() >= MAX_TOOL_OUTPUT_BYTES {
+            break;
+        }
+        let line = if truncated {
+            decode_utf8_prefix(line_buf)
+        } else {
+            std::str::from_utf8(line_buf)
+        }
+        .map_err(|_| ToolError::Execution {
+            message: format!("'{path}' is not valid UTF-8 text"),
+        })?;
+        if truncated {
+            out.push_str(&format!(
+                "{line_no:>4} | {line} ... [line truncated at {MAX_LINE_BYTES} bytes]\n"
+            ));
+        } else {
+            out.push_str(&format!("{line_no:>4} | {line}\n"));
+        }
+    }
+    Ok(())
 }
 
 /// `search_symbols` — find symbols by exact or fuzzy name across the SQLite repo index.
@@ -293,30 +380,35 @@ impl Tool for SearchSymbolsTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let ws_clone = ctx.workspace.clone();
-        let store = tokio::task::spawn_blocking(move || ensure_index(&ws_clone))
-            .await
-            .map_err(|e| ToolError::Execution {
-                message: e.to_string(),
-            })??;
-        let hits = store
-            .find_symbol(&parsed.query, parsed.fuzzy, parsed.limit)
-            .map_err(|e| ToolError::Execution {
-                message: e.to_string(),
-            })?;
+        let ctx = ctx.clone();
+        let hits = tokio::task::spawn_blocking(move || -> Result<Vec<String>, ToolError> {
+            let store = ensure_index(&ctx.workspace)?;
+            let raw_hits = store
+                .find_symbol(&parsed.query, parsed.fuzzy, parsed.limit)
+                .map_err(|e| ToolError::Execution {
+                    message: e.to_string(),
+                })?;
+            // Never leak symbols from protected or out-of-workspace files.
+            let lines = raw_hits
+                .into_iter()
+                .filter(|s| ctx.resolve_safe(&s.file_path, Access::Read).is_ok())
+                .map(|s| {
+                    format!(
+                        "{}:{} [{}] {} — {}",
+                        s.file_path, s.start_line, s.kind, s.name, s.signature
+                    )
+                })
+                .collect();
+            Ok(lines)
+        })
+        .await
+        .map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })??;
         if hits.is_empty() {
             return Ok(ToolOutput::text("No symbols matched.".to_string()));
         }
-        let lines: Vec<String> = hits
-            .into_iter()
-            .map(|s| {
-                format!(
-                    "{}:{} [{}] {} — {}",
-                    s.file_path, s.start_line, s.kind, s.name, s.signature
-                )
-            })
-            .collect();
-        Ok(ToolOutput::text(lines.join("\n")))
+        Ok(ToolOutput::text(hits.join("\n")))
     }
 }
 
@@ -365,29 +457,28 @@ impl Tool for FindReferencesTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        let ws_clone = ctx.workspace.clone();
-        let store = tokio::task::spawn_blocking(move || ensure_index(&ws_clone))
-            .await
-            .map_err(|e| ToolError::Execution {
-                message: e.to_string(),
-            })??;
-        let hits = store
-            .find_references(&ctx.workspace, &parsed.symbol, parsed.limit)
-            .map_err(|e| ToolError::Execution {
-                message: e.to_string(),
-            })?;
-        // Never leak references inside protected/secret files.
-        let hits: Vec<_> = hits
-            .into_iter()
-            .filter(|h| ctx.resolve_safe(&h.path, Access::Read).is_ok())
-            .collect();
-        if hits.is_empty() {
+        let ctx = ctx.clone();
+        let lines = tokio::task::spawn_blocking(move || -> Result<Vec<String>, ToolError> {
+            let store = ensure_index(&ctx.workspace)?;
+            let hits = store
+                .find_references(&ctx.workspace, &parsed.symbol, parsed.limit)
+                .map_err(|e| ToolError::Execution {
+                    message: e.to_string(),
+                })?;
+            // Never leak references inside protected/secret files.
+            Ok(hits
+                .into_iter()
+                .filter(|h| ctx.resolve_safe(&h.path, Access::Read).is_ok())
+                .map(|h| format!("{}:{}: {}", h.path, h.line, h.text))
+                .collect())
+        })
+        .await
+        .map_err(|e| ToolError::Execution {
+            message: e.to_string(),
+        })??;
+        if lines.is_empty() {
             return Ok(ToolOutput::text("No references found.".to_string()));
         }
-        let lines: Vec<String> = hits
-            .into_iter()
-            .map(|h| format!("{}:{}: {}", h.path, h.line, h.text))
-            .collect();
         Ok(ToolOutput::text(lines.join("\n")))
     }
 }
@@ -426,41 +517,83 @@ impl Tool for StructuralEditTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
-        if let EditIntent::CreateFile { ref file, .. } = intent {
-            let safe = ctx.resolve_safe(file, Access::Create)?;
-            if safe.as_path().exists() {
-                ctx.verify_unchanged_for_write(&safe)?;
-            }
-        } else {
-            let safe = ctx.resolve_safe(intent.file(), Access::Write)?;
-            ctx.verify_unchanged_for_write(&safe)?;
-        }
-        let compiled =
-            compile_edit(&intent, ctx.guard(), None).map_err(|e| ToolError::Execution {
+        let ctx = ctx.clone();
+        let (msg, diff) =
+            tokio::task::spawn_blocking(move || -> Result<(String, String), ToolError> {
+                let (safe, existed) = if let EditIntent::CreateFile { ref file, .. } = intent {
+                    let s = ctx.resolve_safe(file, Access::Create)?;
+                    let ex = s.as_path().exists();
+                    (s, ex)
+                } else {
+                    (ctx.resolve_safe(intent.file(), Access::Write)?, true)
+                };
+
+                let expected_hash = if existed {
+                    ctx.verify_unchanged_for_write(&safe)?;
+                    let file = open_verified_read(&safe).map_err(|e| ToolError::Execution {
+                        message: e.to_string(),
+                    })?;
+                    let mut raw_bytes = Vec::new();
+                    file.take(MAX_PARSE_BYTES as u64 + 1)
+                        .read_to_end(&mut raw_bytes)
+                        .map_err(|e| ToolError::Execution {
+                            message: format!("failed to read '{}': {e}", intent.file()),
+                        })?;
+                    if raw_bytes.len() > MAX_PARSE_BYTES {
+                        return Err(ToolError::Execution {
+                            message: format!(
+                                "file '{}' exceeds {MAX_PARSE_BYTES} byte structural edit cap",
+                                intent.file()
+                            ),
+                        });
+                    }
+                    // Re-verify recorded fingerprint after reading via `open_verified_read` and bind
+                    // compilation to the exact BLAKE3 hash of those bytes.
+                    ctx.verify_unchanged_for_write(&safe)?;
+                    Some(*blake3::hash(&raw_bytes).as_bytes())
+                } else {
+                    Some(*blake3::hash(b"").as_bytes())
+                };
+
+                let compiled = compile_edit(&intent, ctx.guard(), expected_hash).map_err(|e| {
+                    ToolError::Execution {
+                        message: e.to_string(),
+                    }
+                })?;
+                apply_edit(&compiled, ctx.guard()).map_err(|e| ToolError::Execution {
+                    message: e.to_string(),
+                })?;
+                let access = if existed {
+                    Access::Write
+                } else {
+                    Access::Create
+                };
+                if let Ok(safe_after) = ctx.resolve_safe(&compiled.rel_path, access) {
+                    let fp = FileFingerprint::from_bytes_and_meta(
+                        compiled.new_content.as_bytes(),
+                        fs::metadata(safe_after.as_path()).ok().as_ref(),
+                    );
+                    if existed {
+                        ctx.mark_read_safe(&safe_after, fp);
+                    } else {
+                        ctx.mark_created_safe(&safe_after, fp);
+                    }
+                }
+                let message = format!(
+                    "Applied {} to {}.\n{}",
+                    intent.op_name(),
+                    compiled.rel_path,
+                    compiled.unified_diff
+                );
+                Ok((message, compiled.unified_diff))
+            })
+            .await
+            .map_err(|e| ToolError::Execution {
                 message: e.to_string(),
-            })?;
-        apply_edit(&compiled, ctx.guard()).map_err(|e| ToolError::Execution {
-            message: e.to_string(),
-        })?;
-        let access = if compiled.file.exists() {
-            Access::Write
-        } else {
-            Access::Create
-        };
-        if let Ok(safe_after) = ctx.resolve_safe(&compiled.rel_path, access) {
-            let fp = FileFingerprint::from_bytes_and_meta(
-                compiled.new_content.as_bytes(),
-                fs::metadata(safe_after.as_path()).ok().as_ref(),
-            );
-            ctx.mark_created_safe(&safe_after, fp);
-        }
-        let mut out = ToolOutput::text(format!(
-            "Applied {} to {}.\n{}",
-            intent.op_name(),
-            compiled.rel_path,
-            compiled.unified_diff
-        ));
-        out.preview = Some(compiled.unified_diff);
+            })??;
+
+        let mut out = ToolOutput::text(msg);
+        out.preview = Some(diff);
         Ok(out)
     }
 }
@@ -500,7 +633,7 @@ impl Tool for VerifyTool {
     }
 
     fn risk(&self, _args: &serde_json::Value) -> RiskClass {
-        RiskClass::Mutate
+        RiskClass::Destructive
     }
 
     async fn run(
@@ -512,13 +645,28 @@ impl Tool for VerifyTool {
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
                 message: e.to_string(),
             })?;
+        let mut validated_files = Vec::with_capacity(parsed.files.len());
+        for f in &parsed.files {
+            if f.starts_with('-') {
+                return Err(ToolError::InvalidArgs {
+                    message: format!("verify file path '{f}' cannot start with '-'"),
+                });
+            }
+            let safe = ctx.resolve_safe(f, Access::Read)?;
+            let rel = safe
+                .as_path()
+                .strip_prefix(&ctx.workspace)
+                .unwrap_or(safe.as_path())
+                .to_path_buf();
+            validated_files.push(rel);
+        }
         let table = ToolchainsTable::load_default().map_err(|e| ToolError::Execution {
             message: e.to_string(),
         })?;
         let vctx = VerifyCtx {
             workspace: ctx.workspace.clone(),
             changes: ChangeSet {
-                files: parsed.files.into_iter().map(PathBuf::from).collect(),
+                files: validated_files,
             },
             timeout: Duration::from_secs(120),
             overrides: Default::default(),
@@ -607,5 +755,17 @@ mod tests {
         assert!(fs::read_to_string(tmp.path().join("lib.rs"))
             .expect("read")
             .contains("hello {name}"));
+
+        // verify rejects leading '-' and outside-workspace paths, and has Destructive risk
+        let verify_tool = reg.get("verify").expect("verify");
+        assert_eq!(verify_tool.risk(&json!({})), RiskClass::Destructive);
+        assert!(verify_tool
+            .run(&ctx, json!({"files": ["--help"]}))
+            .await
+            .is_err());
+        assert!(verify_tool
+            .run(&ctx, json!({"files": ["../outside.rs"]}))
+            .await
+            .is_err());
     }
 }

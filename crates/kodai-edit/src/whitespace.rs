@@ -89,14 +89,58 @@ pub fn detect_indent_unit(text: &str) -> &'static str {
     "    "
 }
 
+/// Visual column width of a horizontal tab stop used when computing indentation.
+const TAB_WIDTH: usize = 4;
+
+fn visual_indent_width(indent: &str) -> usize {
+    let mut col = 0usize;
+    for b in indent.bytes() {
+        if b == b'\t' {
+            col += TAB_WIDTH - (col % TAB_WIDTH);
+        } else {
+            col += 1;
+        }
+    }
+    col
+}
+
+fn strip_visual_indent(line: &str, target_cols: usize) -> &str {
+    let mut col = 0usize;
+    let mut byte_idx = 0usize;
+    for b in line.bytes() {
+        if col >= target_cols {
+            break;
+        }
+        match b {
+            b' ' => {
+                col += 1;
+                byte_idx += 1;
+            }
+            b'\t' => {
+                let next_col = col + (TAB_WIDTH - (col % TAB_WIDTH));
+                if next_col > target_cols {
+                    // Preserve remainder if target falls inside a tab stop.
+                    break;
+                }
+                col = next_col;
+                byte_idx += 1;
+            }
+            _ => break,
+        }
+    }
+    &line[byte_idx..]
+}
+
 /// Re-base `snippet` so its minimum non-empty indentation becomes `target_indent`.
+///
+/// Tabs are expanded to 4-column visual stops when comparing indentation widths.
 #[must_use]
 pub fn rebase_indent(snippet: &str, target_indent: &str) -> String {
     let lf = normalize_to_lf(snippet);
     let min_indent = lf
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| leading_indent(l).len())
+        .map(|l| visual_indent_width(leading_indent(l)))
         .min()
         .unwrap_or(0);
 
@@ -106,16 +150,7 @@ pub fn rebase_indent(snippet: &str, target_indent: &str) -> String {
             if line.trim().is_empty() {
                 String::new()
             } else {
-                let stripped = if line.len() >= min_indent
-                    && line
-                        .bytes()
-                        .take(min_indent)
-                        .all(|b| b == b' ' || b == b'\t')
-                {
-                    &line[min_indent..]
-                } else {
-                    line.trim_start()
-                };
+                let stripped = strip_visual_indent(line, min_indent);
                 format!("{target_indent}{stripped}")
             }
         })
@@ -195,14 +230,11 @@ fn try_line_match(
     normalize: fn(&str) -> String,
     kind: MatchKind,
 ) -> Result<Option<(String, MatchKind)>, EditError> {
+    let orig_norm: Vec<String> = orig_lines.iter().map(|s| normalize(s)).collect();
     let target_norm: Vec<String> = search_lines.iter().map(|s| normalize(s)).collect();
     let mut starts = Vec::new();
-    for i in 0..=orig_lines.len() - search_lines.len() {
-        let all_match = target_norm
-            .iter()
-            .enumerate()
-            .all(|(j, t)| normalize(orig_lines[i + j]) == *t);
-        if all_match {
+    for i in 0..=orig_norm.len() - target_norm.len() {
+        if orig_norm[i..i + target_norm.len()] == target_norm[..] {
             starts.push(i);
         }
     }

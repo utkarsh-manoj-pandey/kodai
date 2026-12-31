@@ -11,7 +11,7 @@ use std::pin::Pin;
 use async_trait::async_trait;
 use futures_util::Stream;
 
-pub use openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+pub use openai_compat::{is_loopback_url, OpenAiCompatConfig, OpenAiCompatProvider};
 pub use types::{
     CapabilityProfile, CompletionRequest, Grammar, HealthStatus, Message, ProviderError, Role,
     StreamEvent, TokenCount, ToolCall, ToolCallDelta, ToolSpec, Usage,
@@ -22,8 +22,13 @@ pub type CompletionStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, Provid
 
 /// Conservative approximate token counter (`chars / 3.5`, rounded up).
 ///
+/// This is a rough heuristic geared toward English prose. CJK text, dense code,
+/// and heavy punctuation often tokenize to more tokens than this estimate
+/// (sometimes 1–2 tokens per CJK character or punctuation symbol).
+///
 /// Clearly flagged with `approximate: true` so callers know this is an estimate
-/// when a provider-native tokenizer is unavailable.
+/// when a provider-native tokenizer is unavailable; callers enforcing strict
+/// context budgets should keep a safety margin.
 #[must_use]
 pub fn estimate_tokens(text: &str) -> TokenCount {
     let chars = text.chars().count();

@@ -6,6 +6,9 @@ use kodai_index::{IndexError, IndexStore, SymbolRecord};
 use kodai_providers::estimate_tokens;
 use serde::{Deserialize, Serialize};
 
+/// Maximum per-file bonus from keyword hits in symbol names.
+const MAX_SYMBOL_KEYWORD_BOOST: i64 = 2_400;
+
 /// Relevance inputs for ranking files inside [`RepoMap::render`].
 #[derive(Debug, Clone, Default)]
 pub struct Focus {
@@ -46,26 +49,29 @@ impl RepoMap {
             return Ok(String::new());
         }
 
-        // Select top files fitting within token budget, then display in deterministic path order.
+        // Select top files while measuring the exact rendered tree token count.
         let mut selected: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut used_tokens = 0usize;
         for entry in ranked {
-            let mut cost = estimate_tokens(&entry.path).tokens + 2;
+            let mut candidate = selected.clone();
             let mut included_syms = Vec::new();
-            for sig in entry.symbols {
-                let sig_cost = estimate_tokens(&sig).tokens + 2;
-                if used_tokens + cost + sig_cost > budget_tokens {
-                    break;
+            candidate.insert(entry.path.clone(), Vec::new());
+            let base_rendered = format_tree(&candidate);
+            if estimate_tokens(&base_rendered).tokens > budget_tokens {
+                if selected.is_empty() {
+                    continue;
                 }
-                cost += sig_cost;
-                included_syms.push(sig);
-            }
-            if used_tokens + cost > budget_tokens && !selected.is_empty() {
                 break;
             }
-            used_tokens += cost;
+            for sig in entry.symbols {
+                included_syms.push(sig);
+                candidate.insert(entry.path.clone(), included_syms.clone());
+                if estimate_tokens(&format_tree(&candidate)).tokens > budget_tokens {
+                    included_syms.pop();
+                    break;
+                }
+            }
             selected.insert(entry.path, included_syms);
-            if used_tokens >= budget_tokens {
+            if estimate_tokens(&format_tree(&selected)).tokens >= budget_tokens {
                 break;
             }
         }
@@ -90,6 +96,16 @@ impl RepoMap {
         let keywords = extract_keywords(&focus.goal);
         let touched: BTreeSet<&str> = focus.touched_files.iter().map(String::as_str).collect();
         let focus_set: BTreeSet<&str> = focus.focus_files.iter().map(String::as_str).collect();
+
+        // Ensure focus and touched files always have their symbols fetched even past 50k symbols.
+        for path in focus_set.iter().chain(touched.iter()) {
+            if !sym_by_file.contains_key(*path) {
+                let extra = store.symbols_in_file(path)?;
+                if !extra.is_empty() {
+                    sym_by_file.insert((*path).to_string(), extra);
+                }
+            }
+        }
 
         // Build adjacency maps for proximity and PageRank-style centrality.
         let path_set: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
@@ -150,12 +166,13 @@ impl RepoMap {
                     .cmp(&b.start_line)
                     .then_with(|| a.name.cmp(&b.name))
             });
+            let mut sym_kw_hits = 0i64;
             let mut sigs = Vec::new();
             for sym in file_syms {
                 let name_lower = sym.name.to_ascii_lowercase();
                 for kw in &keywords {
                     if name_lower.contains(kw) {
-                        score += 600;
+                        sym_kw_hits += 1;
                     }
                 }
                 let label = if let Some(p) = &sym.parent_name {
@@ -184,6 +201,7 @@ impl RepoMap {
                 };
                 sigs.push(label);
             }
+            score += (sym_kw_hits * 600).min(MAX_SYMBOL_KEYWORD_BOOST);
 
             ranked.push(RankedFile {
                 path: path.clone(),
@@ -209,6 +227,12 @@ fn compute_pagerank<'a>(
     let mut rank: BTreeMap<&'a str, f64> = paths.iter().map(|p| (p.as_str(), init)).collect();
 
     for _ in 0..8 {
+        let dangling: f64 = paths
+            .iter()
+            .filter(|p| out_edges.get(p.as_str()).is_none_or(BTreeSet::is_empty))
+            .map(|p| rank.get(p.as_str()).copied().unwrap_or(0.0))
+            .sum();
+        let base = (1.0 - damping) / n + damping * dangling / n;
         let mut next: BTreeMap<&'a str, f64> = BTreeMap::new();
         for p in paths {
             let mut sum = 0.0;
@@ -218,7 +242,7 @@ fn compute_pagerank<'a>(
                     sum += rank.get(src).copied().unwrap_or(0.0) / deg;
                 }
             }
-            next.insert(p.as_str(), (1.0 - damping) / n + damping * sum);
+            next.insert(p.as_str(), base + damping * sum);
         }
         rank = next;
     }

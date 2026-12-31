@@ -223,6 +223,13 @@ pub enum HealthStatus {
     },
 }
 
+fn format_retry_after(retry_after_secs: &Option<u64>) -> String {
+    match retry_after_secs {
+        Some(secs) => format!("retry-after: {secs}s"),
+        None => "retry-after: unspecified".to_string(),
+    }
+}
+
 /// Actionable provider errors.
 #[derive(Debug, Error)]
 pub enum ProviderError {
@@ -230,7 +237,8 @@ pub enum ProviderError {
     #[error(
         "Provider rate-limited the request.\n\
          Why: {message}\n\
-         Try: wait and retry (retry-after: {retry_after_secs:?}s) or switch providers."
+         Try: wait and retry ({}) or switch providers.",
+        format_retry_after(.retry_after_secs)
     )]
     RateLimit {
         /// Provider message.
@@ -243,7 +251,7 @@ pub enum ProviderError {
     #[error(
         "Provider authentication failed.\n\
          Why: {message}\n\
-         Try: check your API key environment variable or keychain entry."
+         Try: check your API key environment variable."
     )]
     Auth {
         /// Error detail.

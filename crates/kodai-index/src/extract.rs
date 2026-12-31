@@ -1,5 +1,7 @@
 //! Tree-sitter extraction of symbols, signatures, parent nesting, and imports.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, QueryCursor, StreamingIterator};
 
@@ -66,6 +68,7 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
     };
     let root = tree.root_node();
     let bytes = source.as_bytes();
+    let source_lines: Vec<&str> = source.lines().collect();
 
     // 1. Symbols (reuse lazily compiled query)
     let sym_query = lang
@@ -78,6 +81,7 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
     let mut matches = cursor.matches(sym_query, root, bytes);
 
     let mut symbols: Vec<ExtractedSymbol> = Vec::new();
+    let mut seen_symbols: HashSet<(String, String, usize, usize)> = HashSet::new();
     while let Some(m) = matches.next() {
         if symbols.len() >= MAX_SYMBOLS_PER_FILE {
             break;
@@ -109,7 +113,7 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
 
         let raw_start_line = def.start_position().row as u32 + 1;
         let end_line = def.end_position().row as u32 + 1;
-        let start_line = extend_for_leading_docs(source, raw_start_line, lang);
+        let start_line = extend_for_leading_docs(&source_lines, raw_start_line, lang);
         let signature = extract_signature(def, bytes);
         let body = find_body_node(def);
 
@@ -120,13 +124,13 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
             kind
         };
 
-        // Deduplicate exact same (name, kind, byte range).
-        if symbols.iter().any(|s| {
-            s.name == name
-                && s.kind == refined_kind
-                && s.node_start_byte == def.start_byte()
-                && s.node_end_byte == def.end_byte()
-        }) {
+        // Deduplicate exact same (name, kind, byte range) in O(1).
+        if !seen_symbols.insert((
+            name.clone(),
+            refined_kind.to_string(),
+            def.start_byte(),
+            def.end_byte(),
+        )) {
             continue;
         }
 
@@ -144,10 +148,11 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
         });
     }
 
+    // Sort containers before children when start bytes match so `parent_idx < i` holds.
     symbols.sort_by(|a, b| {
         a.node_start_byte
             .cmp(&b.node_start_byte)
-            .then_with(|| a.node_end_byte.cmp(&b.node_end_byte))
+            .then_with(|| b.node_end_byte.cmp(&a.node_end_byte))
             .then_with(|| a.name.cmp(&b.name))
     });
 
@@ -189,6 +194,7 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
     let mut imp_cursor = QueryCursor::new();
     let mut imp_matches = imp_cursor.matches(imp_query, root, bytes);
     let mut imports: Vec<ExtractedImport> = Vec::new();
+    let mut seen_imports: HashSet<String> = HashSet::new();
     while let Some(m) = imp_matches.next() {
         if imports.len() >= MAX_IMPORTS_PER_FILE {
             break;
@@ -199,7 +205,7 @@ pub fn extract_file(lang: LanguageId, source: &str) -> Result<FileExtraction, In
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'' || c == '`')
                     .to_string();
-                if !target.is_empty() && !imports.iter().any(|i| i.target == target) {
+                if !target.is_empty() && seen_imports.insert(target.clone()) {
                     imports.push(ExtractedImport { target });
                 }
             }
@@ -230,7 +236,11 @@ fn has_enclosing_type(node: Node<'_>) -> bool {
     while let Some(p) = cur {
         if matches!(
             p.kind(),
-            "impl_item" | "trait_item" | "class_definition" | "class_declaration"
+            "impl_item"
+                | "trait_item"
+                | "class_definition"
+                | "class_declaration"
+                | "abstract_class_declaration"
         ) {
             return true;
         }
@@ -274,11 +284,10 @@ fn extract_signature(def: Node<'_>, bytes: &[u8]) -> String {
     out
 }
 
-fn extend_for_leading_docs(source: &str, raw_start_line: u32, lang: LanguageId) -> u32 {
+fn extend_for_leading_docs(lines: &[&str], raw_start_line: u32, lang: LanguageId) -> u32 {
     if raw_start_line <= 1 {
         return raw_start_line;
     }
-    let lines: Vec<&str> = source.lines().collect();
     let prefixes = lang.line_comment_prefixes();
     let mut start = raw_start_line;
     while start > 1 {

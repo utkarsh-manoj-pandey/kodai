@@ -4,10 +4,10 @@
 > Runs on modest hardware. Talks to any local or cloud model. Uses any GPU.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Status: pre-alpha (spec)](https://img.shields.io/badge/status-pre--alpha%20(spec)-orange)
+![Status: alpha (M00–M05 implemented)](https://img.shields.io/badge/status-alpha%20(M00--M05)-blue)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)
 
-**Status:** specification stage. The complete design and build plan live in [`README/`](README/).
+**Status:** Specification bundle accompanying the active Rust workspace (`v0.1.0`, **M00–M05** implemented; **M06 OS Sandbox** is next). See the root [`../README.md`](../README.md) for current build/usage details and [`README/PROGRESS.md`](README/PROGRESS.md) for live milestone tracking. The complete design and build plan live in [`README/`](README/).
 
 ## The motto
 1. **LOW RAM** — the agent itself is tiny; memory is budgeted and enforced.

@@ -1,20 +1,34 @@
 //! SQLite repository index store (`.kodai/index.db`, schema per `16_data_model.md`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use kodai_safety::{open_verified_read, resolve, Access, Workspace};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::IndexError;
 use crate::extract::FileExtraction;
+use crate::indexer::DEFAULT_MAX_FILE_BYTES;
+use crate::language::LanguageId;
 
 /// Maximum rows returned by any query to keep memory bounded.
 pub const MAX_QUERY_RESULTS: usize = 200;
+/// Maximum rows returned by [`IndexStore::all_symbols`].
+const MAX_ALL_SYMBOLS: usize = 50_000;
+/// Maximum query length eligible for fuzzy Levenshtein scan.
+const MAX_FUZZY_QUERY_CHARS: usize = 64;
+/// Maximum bytes kept per line while scanning references.
+const MAX_REF_LINE_BYTES: usize = 16 * 1024;
 /// SQLite memory-map size cap (64 MiB).
 const SQLITE_MMAP_BYTES: i64 = 67_108_864;
 /// SQLite page cache cap (~4 MiB; negative = KiB).
 const SQLITE_CACHE_KIB: i64 = -4_000;
+/// SQLite WAL file size cap (16 MiB).
+const SQLITE_JOURNAL_SIZE_LIMIT: i64 = 16_777_216;
+/// Current schema user_version (v2 keys `fts_files.rowid = files.id`).
+const SCHEMA_VERSION: i64 = 2;
 
 /// Stored metadata for an indexed file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,11 +41,11 @@ pub struct FileRecord {
     pub lang: Option<String>,
     /// File size in bytes.
     pub size: u64,
-    /// Last modification time (Unix seconds).
+    /// Last modification time (Unix nanoseconds, or seconds on v1 rows).
     pub mtime: i64,
     /// BLAKE3 digest (32 bytes).
     pub hash: Vec<u8>,
-    /// Timestamp when indexed (Unix seconds).
+    /// Timestamp when indexed (Unix nanoseconds, or seconds on v1 rows).
     pub indexed_at: i64,
 }
 
@@ -118,11 +132,11 @@ pub struct FileUpsert<'a> {
     pub lang: Option<&'a str>,
     /// File size in bytes.
     pub size: u64,
-    /// Modification timestamp (Unix seconds).
+    /// Modification timestamp (Unix nanoseconds).
     pub mtime: i64,
     /// BLAKE3 digest.
     pub hash: &'a [u8; 32],
-    /// Indexing timestamp (Unix seconds).
+    /// Indexing timestamp (Unix nanoseconds).
     pub indexed_at: i64,
     /// Optional UTF-8 text prefix for FTS5 indexing.
     pub content_for_fts: Option<&'a str>,
@@ -138,17 +152,17 @@ pub struct OwnedFileUpsert {
     pub lang: Option<&'static str>,
     /// File size in bytes.
     pub size: u64,
-    /// Modification timestamp (Unix seconds).
+    /// Modification timestamp (Unix nanoseconds).
     pub mtime: i64,
     /// BLAKE3 digest.
     pub hash: [u8; 32],
-    /// Indexing timestamp (Unix seconds).
+    /// Indexing timestamp (Unix nanoseconds).
     pub indexed_at: i64,
     /// Optional UTF-8 text prefix for FTS5 indexing.
     pub content_for_fts: Option<String>,
     /// Extracted symbols and imports.
     pub extraction: FileExtraction,
-    /// True when overwriting an existing row (skips unnecessary deletes on initial insert).
+    /// Informational flag indicating whether the path existed when read.
     pub existed: bool,
 }
 
@@ -179,6 +193,7 @@ impl IndexStore {
         })?;
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
+             PRAGMA journal_size_limit = {SQLITE_JOURNAL_SIZE_LIMIT};
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;
              PRAGMA mmap_size = {SQLITE_MMAP_BYTES};
@@ -220,6 +235,26 @@ impl IndexStore {
             op: "initialize schema",
             source,
         })?;
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|source| IndexError::Database {
+                op: "read schema version",
+                source,
+            })?;
+        if version < SCHEMA_VERSION {
+            // Migrate v1 DBs so `fts_files.rowid` strictly equals `files.id`.
+            conn.execute_batch(&format!(
+                "DELETE FROM fts_files;
+                 UPDATE files SET mtime = -1, hash = X'00';
+                 PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .map_err(|source| IndexError::Database {
+                op: "migrate schema to v2",
+                source,
+            })?;
+        }
+
         Ok(Self {
             conn,
             db_path: db_path.to_path_buf(),
@@ -270,7 +305,10 @@ impl IndexStore {
                 op: "begin upsert_file tx",
                 source,
             })?;
-        let file_id = upsert_file_in_tx(&tx, item, true)?;
+        let file_id = {
+            let mut stmts = UpsertStmts::prepare(&tx)?;
+            upsert_file_with_stmts(&mut stmts, item)?
+        };
         tx.commit().map_err(|source| IndexError::Database {
             op: "commit upsert_file tx",
             source,
@@ -290,18 +328,21 @@ impl IndexStore {
                 op: "begin upsert_batch tx",
                 source,
             })?;
-        for item in batch {
-            let borrowed = FileUpsert {
-                rel_path: &item.rel_path,
-                lang: item.lang,
-                size: item.size,
-                mtime: item.mtime,
-                hash: &item.hash,
-                indexed_at: item.indexed_at,
-                content_for_fts: item.content_for_fts.as_deref(),
-                extraction: &item.extraction,
-            };
-            let _ = upsert_file_in_tx(&tx, &borrowed, item.existed)?;
+        {
+            let mut stmts = UpsertStmts::prepare(&tx)?;
+            for item in batch {
+                let borrowed = FileUpsert {
+                    rel_path: &item.rel_path,
+                    lang: item.lang,
+                    size: item.size,
+                    mtime: item.mtime,
+                    hash: &item.hash,
+                    indexed_at: item.indexed_at,
+                    content_for_fts: item.content_for_fts.as_deref(),
+                    extraction: &item.extraction,
+                };
+                let _ = upsert_file_with_stmts(&mut stmts, &borrowed)?;
+            }
         }
         tx.commit().map_err(|source| IndexError::Database {
             op: "commit upsert_batch tx",
@@ -319,13 +360,27 @@ impl IndexStore {
                 op: "begin delete_file tx",
                 source,
             })?;
-        tx.execute("DELETE FROM fts_files WHERE path = ?1", params![rel_path])
+        let file_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM files WHERE path = ?1",
+                params![rel_path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|source| IndexError::Database {
+                op: "lookup file id for delete",
+                source,
+            })?;
+        let Some(id) = file_id else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM fts_files WHERE rowid = ?1", params![id])
             .map_err(|source| IndexError::Database {
                 op: "delete fts row",
                 source,
             })?;
         let deleted = tx
-            .execute("DELETE FROM files WHERE path = ?1", params![rel_path])
+            .execute("DELETE FROM files WHERE id = ?1", params![id])
             .map_err(|source| IndexError::Database {
                 op: "delete file row",
                 source,
@@ -351,16 +406,16 @@ impl IndexStore {
 
     /// Resolve `imports.resolved_file_id` heuristically against indexed file paths.
     pub fn resolve_imports(&mut self) -> Result<usize, IndexError> {
-        let files: Vec<(i64, String)> = {
+        let files: Vec<(i64, String, Option<String>)> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, path FROM files ORDER BY path")
+                .prepare("SELECT id, path, lang FROM files ORDER BY path")
                 .map_err(|source| IndexError::Database {
                     op: "prepare list files for import resolution",
                     source,
                 })?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .map_err(|source| IndexError::Database {
                     op: "query files for import resolution",
                     source,
@@ -414,10 +469,15 @@ impl IndexStore {
             })?;
         let mut by_stem: HashMap<String, Vec<i64>> = HashMap::new();
         let mut by_path: HashMap<&str, i64> = HashMap::with_capacity(files.len());
-        let mut path_by_id: HashMap<i64, &str> = HashMap::with_capacity(files.len());
-        for (id, path) in &files {
+        let mut meta_by_id: HashMap<i64, (&str, Option<LanguageId>)> =
+            HashMap::with_capacity(files.len());
+        for (id, path, lang_opt) in &files {
             by_path.insert(path.as_str(), *id);
-            path_by_id.insert(*id, path.as_str());
+            let parsed_lang = lang_opt
+                .as_deref()
+                .and_then(LanguageId::from_name)
+                .or_else(|| LanguageId::from_path(Path::new(path)));
+            meta_by_id.insert(*id, (path.as_str(), parsed_lang));
             if let Some(stem) = Path::new(path).file_stem().and_then(|s| s.to_str()) {
                 by_stem.entry(stem.to_string()).or_default().push(*id);
             }
@@ -431,9 +491,17 @@ impl IndexStore {
                     source,
                 })?;
             for (rowid, src_file_id, target) in pending {
-                let src_path = path_by_id.get(&src_file_id).copied().unwrap_or("");
-                let matched =
-                    match_import_target_fast(&target, src_path, src_file_id, &by_path, &by_stem);
+                let (src_path, src_lang) =
+                    meta_by_id.get(&src_file_id).copied().unwrap_or(("", None));
+                let matched = match_import_target_fast(
+                    &target,
+                    src_path,
+                    src_lang,
+                    src_file_id,
+                    &by_path,
+                    &by_stem,
+                    &meta_by_id,
+                );
                 if matched.is_some() {
                     upd.execute(params![matched, rowid]).map_err(|source| {
                         IndexError::Database {
@@ -502,8 +570,9 @@ impl IndexStore {
         )
     }
 
-    /// Return all symbols across the repo (capped for bounded memory).
+    /// Return all symbols across the repo (clamped to bounded memory).
     pub fn all_symbols(&self, limit: usize) -> Result<Vec<SymbolRecord>, IndexError> {
+        let cap = limit.clamp(1, MAX_ALL_SYMBOLS);
         let mut stmt = self
             .conn
             .prepare(
@@ -519,7 +588,7 @@ impl IndexStore {
                 op: "prepare all_symbols",
                 source,
             })?;
-        collect_symbols(&mut stmt, params![limit as i64], "all_symbols")
+        collect_symbols(&mut stmt, params![cap as i64], "all_symbols")
     }
 
     /// Find symbols by exact name, or prefix/substring/fuzzy Levenshtein match when `fuzzy = true`.
@@ -551,8 +620,9 @@ impl IndexStore {
             return Ok(results);
         }
 
-        // Case-insensitive LIKE fallback + Levenshtein ranking over bounded candidates.
-        let pattern = format!("%{}%", name.to_ascii_lowercase());
+        // Case-insensitive escaped LIKE fallback + bounded Levenshtein ranking.
+        let escaped = escape_like(&name.to_ascii_lowercase());
+        let pattern = format!("%{escaped}%");
         let mut like_stmt = self
             .conn
             .prepare(
@@ -561,7 +631,7 @@ impl IndexStore {
                  FROM symbols s
                  JOIN files f ON f.id = s.file_id
                  LEFT JOIN symbols p ON p.id = s.parent_id
-                 WHERE LOWER(s.name) LIKE ?1
+                 WHERE LOWER(s.name) LIKE ?1 ESCAPE '\\'
                  ORDER BY LENGTH(s.name) ASC, f.path ASC, s.start_line ASC
                  LIMIT ?2",
             )
@@ -579,15 +649,29 @@ impl IndexStore {
             return Ok(results);
         }
 
-        // Full fuzzy edit-distance pass across a bounded symbol slice.
-        let candidates = self.all_symbols(10_000)?;
         let query_lower = name.to_ascii_lowercase();
-        let max_dist = (query_lower.len() / 2).clamp(1, 3);
+        let query_chars: Vec<char> = query_lower.chars().collect();
+        if query_chars.is_empty() || query_chars.len() > MAX_FUZZY_QUERY_CHARS {
+            return Ok(results);
+        }
+
+        // Full fuzzy edit-distance pass across a bounded symbol slice, reusing DP row buffers.
+        let candidates = self.all_symbols(10_000)?;
+        let seen_ids: HashSet<i64> = results.iter().map(|r| r.id).collect();
+        let max_dist = (query_chars.len() / 2).clamp(1, 3);
+        let mut prev_buf = Vec::new();
+        let mut curr_buf = Vec::new();
+        let mut b_buf = Vec::new();
         let mut scored: Vec<(usize, SymbolRecord)> = candidates
             .into_iter()
-            .filter(|c| !results.iter().any(|r| r.id == c.id))
+            .filter(|c| !seen_ids.contains(&c.id))
             .filter_map(|c| {
-                let d = levenshtein(&query_lower, &c.name.to_ascii_lowercase());
+                b_buf.clear();
+                b_buf.extend(c.name.chars().flat_map(char::to_lowercase));
+                if b_buf.len() > MAX_FUZZY_QUERY_CHARS * 2 {
+                    return None;
+                }
+                let d = levenshtein_chars(&query_chars, &b_buf, &mut prev_buf, &mut curr_buf);
                 if d <= max_dist {
                     Some((d, c))
                 } else {
@@ -646,8 +730,19 @@ impl IndexStore {
         Ok(out)
     }
 
-    /// Find files that import `rel_path` (directly by resolved edge or matching stem).
+    /// Find files that import `rel_path` (directly by resolved edge or exact boundary stem match).
     pub fn dependents_of_file(&self, rel_path: &str) -> Result<Vec<String>, IndexError> {
+        let stem = Path::new(rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel_path);
+        let esc = escape_like(stem);
+        let slash_mid = format!("%/{esc}/%");
+        let slash_end = format!("%/{esc}");
+        let colon_mid = format!("%::{esc}::%");
+        let colon_end = format!("%::{esc}");
+        let dot_mid = format!("%.{esc}.%");
+        let dot_end = format!("%.{esc}");
         let mut stmt = self
             .conn
             .prepare(
@@ -655,23 +750,36 @@ impl IndexStore {
                  FROM imports i
                  JOIN files src ON src.id = i.file_id
                  LEFT JOIN files dst ON dst.id = i.resolved_file_id
-                 WHERE dst.path = ?1 OR i.target LIKE ?2
+                 WHERE dst.path = ?1
+                    OR i.target = ?2
+                    OR i.target LIKE ?3 ESCAPE '\\'
+                    OR i.target LIKE ?4 ESCAPE '\\'
+                    OR i.target LIKE ?5 ESCAPE '\\'
+                    OR i.target LIKE ?6 ESCAPE '\\'
+                    OR i.target LIKE ?7 ESCAPE '\\'
+                    OR i.target LIKE ?8 ESCAPE '\\'
                  ORDER BY src.path ASC
-                 LIMIT ?3",
+                 LIMIT ?9",
             )
             .map_err(|source| IndexError::Database {
                 op: "prepare dependents_of_file",
                 source,
             })?;
-        let stem = Path::new(rel_path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(rel_path);
-        let like_pat = format!("%{stem}%");
         let rows = stmt
-            .query_map(params![rel_path, like_pat, MAX_QUERY_RESULTS as i64], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_map(
+                params![
+                    rel_path,
+                    stem,
+                    slash_mid,
+                    slash_end,
+                    colon_mid,
+                    colon_end,
+                    dot_mid,
+                    dot_end,
+                    MAX_QUERY_RESULTS as i64
+                ],
+                |r| r.get::<_, String>(0),
+            )
             .map_err(|source| IndexError::Database {
                 op: "query dependents_of_file",
                 source,
@@ -692,21 +800,16 @@ impl IndexStore {
     /// Find files referencing `symbol_name` via symbol ownership + dependents/FTS hits.
     pub fn dependents_of_symbol(&self, symbol_name: &str) -> Result<Vec<String>, IndexError> {
         let defs = self.find_symbol(symbol_name, false, 20)?;
-        let mut out: Vec<String> = Vec::new();
+        let mut out: BTreeSet<String> = BTreeSet::new();
         for def in &defs {
             for dep in self.dependents_of_file(&def.file_path)? {
-                if !out.contains(&dep) {
-                    out.push(dep);
-                }
+                out.insert(dep);
             }
         }
         for hit in self.fts_search(symbol_name, 50)? {
-            if !out.contains(&hit.path) {
-                out.push(hit.path);
-            }
+            out.insert(hit.path);
         }
-        out.sort();
-        Ok(out)
+        Ok(out.into_iter().collect())
     }
 
     /// Safe full-text search across indexed file contents.
@@ -760,19 +863,58 @@ impl IndexStore {
         limit: usize,
     ) -> Result<Vec<ReferenceHit>, IndexError> {
         let cap = limit.clamp(1, MAX_QUERY_RESULTS);
+        let ws = Workspace::new(workspace_root.to_path_buf()).map_err(|e| IndexError::Io {
+            op: "initialize safety workspace for find_references",
+            path: workspace_root.to_path_buf(),
+            source: std::io::Error::other(e.to_string()),
+        })?;
         let hits = self.fts_search(symbol, cap)?;
         let mut out = Vec::new();
+        let mut line_buf = Vec::new();
         for hit in hits {
-            let full = workspace_root.join(&hit.path);
-            let Ok(content) = std::fs::read_to_string(&full) else {
+            if hit.path.split('/').any(|p| p == "..") {
+                continue;
+            }
+            let Ok(safe) = resolve(&ws, &hit.path, Access::Read) else {
                 continue;
             };
-            for (idx, line) in content.lines().enumerate() {
-                if contains_word(line, symbol) {
+            let Ok(lmeta) = std::fs::symlink_metadata(safe.as_path()) else {
+                continue;
+            };
+            if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+                continue;
+            }
+            if lmeta.len() > DEFAULT_MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(file) = open_verified_read(&safe) else {
+                continue;
+            };
+            let limited = file.take(DEFAULT_MAX_FILE_BYTES.saturating_add(1));
+            let mut reader = BufReader::with_capacity(16 * 1024, limited);
+            let mut bytes_seen = 0u64;
+            let mut line_no = 0u32;
+            while let Ok(Some((consumed, truncated))) =
+                read_bounded_line(&mut reader, MAX_REF_LINE_BYTES, &mut line_buf)
+            {
+                bytes_seen = bytes_seen.saturating_add(consumed);
+                if bytes_seen > DEFAULT_MAX_FILE_BYTES {
+                    break;
+                }
+                line_no = line_no.saturating_add(1);
+                let line_str = if truncated {
+                    decode_utf8_prefix(&line_buf)
+                } else {
+                    match std::str::from_utf8(&line_buf) {
+                        Ok(s) => s,
+                        Err(_) => break,
+                    }
+                };
+                if contains_word(line_str, symbol) {
                     out.push(ReferenceHit {
                         path: hit.path.clone(),
-                        line: idx as u32 + 1,
-                        text: line.trim().to_string(),
+                        line: line_no,
+                        text: line_str.trim().to_string(),
                     });
                     if out.len() >= cap {
                         return Ok(out);
@@ -845,106 +987,131 @@ fn collect_symbols(
     Ok(out)
 }
 
-fn upsert_file_in_tx(
-    tx: &rusqlite::Transaction<'_>,
+struct UpsertStmts<'tx> {
+    upsert_file: rusqlite::Statement<'tx>,
+    del_symbols: rusqlite::Statement<'tx>,
+    del_imports: rusqlite::Statement<'tx>,
+    del_fts: rusqlite::Statement<'tx>,
+    ins_sym: rusqlite::Statement<'tx>,
+    ins_imp: rusqlite::Statement<'tx>,
+    ins_fts: rusqlite::Statement<'tx>,
+}
+
+impl<'tx> UpsertStmts<'tx> {
+    fn prepare(tx: &'tx rusqlite::Transaction<'_>) -> Result<Self, IndexError> {
+        Ok(Self {
+            upsert_file: tx
+                .prepare(
+                    "INSERT INTO files (path, lang, size, mtime, hash, indexed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(path) DO UPDATE SET
+                       lang = excluded.lang,
+                       size = excluded.size,
+                       mtime = excluded.mtime,
+                       hash = excluded.hash,
+                       indexed_at = excluded.indexed_at
+                     RETURNING id",
+                )
+                .map_err(|source| IndexError::Database {
+                    op: "prepare upsert file row",
+                    source,
+                })?,
+            del_symbols: tx
+                .prepare("DELETE FROM symbols WHERE file_id = ?1")
+                .map_err(|source| IndexError::Database {
+                    op: "prepare clear old symbols",
+                    source,
+                })?,
+            del_imports: tx
+                .prepare("DELETE FROM imports WHERE file_id = ?1")
+                .map_err(|source| IndexError::Database {
+                    op: "prepare clear old imports",
+                    source,
+                })?,
+            del_fts: tx
+                .prepare("DELETE FROM fts_files WHERE rowid = ?1")
+                .map_err(|source| IndexError::Database {
+                    op: "prepare clear old fts row",
+                    source,
+                })?,
+            ins_sym: tx
+                .prepare(
+                    "INSERT INTO symbols (file_id, name, kind, signature, start_line, end_line, parent_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|source| IndexError::Database {
+                    op: "prepare insert symbol",
+                    source,
+                })?,
+            ins_imp: tx
+                .prepare(
+                    "INSERT INTO imports (file_id, target, resolved_file_id) VALUES (?1, ?2, NULL)",
+                )
+                .map_err(|source| IndexError::Database {
+                    op: "prepare insert import",
+                    source,
+                })?,
+            ins_fts: tx
+                .prepare("INSERT INTO fts_files (rowid, path, content) VALUES (?1, ?2, ?3)")
+                .map_err(|source| IndexError::Database {
+                    op: "prepare insert fts content",
+                    source,
+                })?,
+        })
+    }
+}
+
+fn upsert_file_with_stmts(
+    stmts: &mut UpsertStmts<'_>,
     item: &FileUpsert<'_>,
-    existed: bool,
 ) -> Result<i64, IndexError> {
-    let mut stmt_file = tx
-        .prepare(
-            "INSERT INTO files (path, lang, size, mtime, hash, indexed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-               lang = excluded.lang,
-               size = excluded.size,
-               mtime = excluded.mtime,
-               hash = excluded.hash,
-               indexed_at = excluded.indexed_at",
+    let file_id: i64 = stmts
+        .upsert_file
+        .query_row(
+            params![
+                item.rel_path,
+                item.lang,
+                item.size as i64,
+                item.mtime,
+                item.hash.as_slice(),
+                item.indexed_at
+            ],
+            |row| row.get(0),
         )
-        .map_err(|source| IndexError::Database {
-            op: "prepare upsert file row",
-            source,
-        })?;
-    stmt_file
-        .execute(params![
-            item.rel_path,
-            item.lang,
-            item.size as i64,
-            item.mtime,
-            item.hash.as_slice(),
-            item.indexed_at
-        ])
         .map_err(|source| IndexError::Database {
             op: "upsert file row",
             source,
         })?;
 
-    let file_id: i64 = if existed {
-        let mut q = tx
-            .prepare("SELECT id FROM files WHERE path = ?1")
-            .map_err(|source| IndexError::Database {
-                op: "prepare fetch file id",
-                source,
-            })?;
-        q.query_row(params![item.rel_path], |row| row.get(0))
-            .map_err(|source| IndexError::Database {
-                op: "fetch file id",
-                source,
-            })?
-    } else {
-        tx.last_insert_rowid()
-    };
-
-    if existed {
-        let mut d1 = tx
-            .prepare("DELETE FROM symbols WHERE file_id = ?1")
-            .map_err(|source| IndexError::Database {
-                op: "prepare clear old symbols",
-                source,
-            })?;
-        d1.execute(params![file_id])
-            .map_err(|source| IndexError::Database {
-                op: "clear old symbols",
-                source,
-            })?;
-        let mut d2 = tx
-            .prepare("DELETE FROM imports WHERE file_id = ?1")
-            .map_err(|source| IndexError::Database {
-                op: "prepare clear old imports",
-                source,
-            })?;
-        d2.execute(params![file_id])
-            .map_err(|source| IndexError::Database {
-                op: "clear old imports",
-                source,
-            })?;
-        let mut d3 = tx
-            .prepare("DELETE FROM fts_files WHERE path = ?1")
-            .map_err(|source| IndexError::Database {
-                op: "prepare clear old fts row",
-                source,
-            })?;
-        d3.execute(params![item.rel_path])
-            .map_err(|source| IndexError::Database {
-                op: "clear old fts row",
-                source,
-            })?;
-    }
-
-    let mut ins_sym = tx
-        .prepare(
-            "INSERT INTO symbols (file_id, name, kind, signature, start_line, end_line, parent_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        )
+    // Always clear previous dependent rows so stale `existed` hints can never duplicate rows.
+    stmts
+        .del_symbols
+        .execute(params![file_id])
         .map_err(|source| IndexError::Database {
-            op: "prepare insert symbol",
+            op: "clear old symbols",
             source,
         })?;
+    stmts
+        .del_imports
+        .execute(params![file_id])
+        .map_err(|source| IndexError::Database {
+            op: "clear old imports",
+            source,
+        })?;
+    stmts
+        .del_fts
+        .execute(params![file_id])
+        .map_err(|source| IndexError::Database {
+            op: "clear old fts row",
+            source,
+        })?;
+
     let mut sym_ids = Vec::with_capacity(item.extraction.symbols.len());
     for sym in &item.extraction.symbols {
         let parent_id = sym.parent_idx.and_then(|idx| sym_ids.get(idx).copied());
-        ins_sym
-            .execute(params![
+        let sym_id = stmts
+            .ins_sym
+            .insert(params![
                 file_id,
                 sym.name,
                 sym.kind,
@@ -957,17 +1124,12 @@ fn upsert_file_in_tx(
                 op: "insert symbol",
                 source,
             })?;
-        sym_ids.push(tx.last_insert_rowid());
+        sym_ids.push(sym_id);
     }
 
-    let mut ins_imp = tx
-        .prepare("INSERT INTO imports (file_id, target, resolved_file_id) VALUES (?1, ?2, NULL)")
-        .map_err(|source| IndexError::Database {
-            op: "prepare insert import",
-            source,
-        })?;
     for imp in &item.extraction.imports {
-        ins_imp
+        stmts
+            .ins_imp
             .execute(params![file_id, imp.target])
             .map_err(|source| IndexError::Database {
                 op: "insert import",
@@ -976,14 +1138,9 @@ fn upsert_file_in_tx(
     }
 
     if let Some(content) = item.content_for_fts {
-        let mut ins_fts = tx
-            .prepare("INSERT INTO fts_files (path, content) VALUES (?1, ?2)")
-            .map_err(|source| IndexError::Database {
-                op: "prepare insert fts content",
-                source,
-            })?;
-        ins_fts
-            .execute(params![item.rel_path, content])
+        stmts
+            .ins_fts
+            .execute(params![file_id, item.rel_path, content])
             .map_err(|source| IndexError::Database {
                 op: "insert fts content",
                 source,
@@ -996,49 +1153,169 @@ fn upsert_file_in_tx(
 fn match_import_target_fast(
     target: &str,
     src_path: &str,
+    src_lang: Option<LanguageId>,
     src_file_id: i64,
     by_path: &HashMap<&str, i64>,
     by_stem: &HashMap<String, Vec<i64>>,
+    meta_by_id: &HashMap<i64, (&str, Option<LanguageId>)>,
 ) -> Option<i64> {
     let trimmed = target.trim();
-    // Handle relative JS/TS/Python imports (`./foo`, `./foo.ts`, `../utils`) first.
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Handle JS/TS relative imports (`./foo`, `../utils`).
     if trimmed.starts_with("./") || trimmed.starts_with("../") {
         let base_dir = Path::new(src_path)
             .parent()
             .unwrap_or_else(|| Path::new(""));
         let joined = normalize_joined_rel(base_dir, trimmed);
-        if let Some(id) = by_path.get(joined.as_str()) {
+        if let Some(id) = resolve_candidate_path(&joined, src_file_id, by_path) {
+            return Some(id);
+        }
+    }
+
+    // 2. Handle Python leading-dot relative imports (`.`, `.utils`, `..pkg.mod`).
+    if trimmed.starts_with('.') {
+        let dots = trimmed.bytes().take_while(|b| *b == b'.').count();
+        let rest = &trimmed[dots..];
+        let mut base = Path::new(src_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        for _ in 1..dots {
+            base = base.parent().unwrap_or_else(|| Path::new(""));
+        }
+        let rel_mod = rest.replace('.', "/");
+        if rel_mod.is_empty() {
+            let init = if base.as_os_str().is_empty() {
+                "__init__.py".to_string()
+            } else {
+                format!("{}/__init__.py", base.to_string_lossy().replace('\\', "/"))
+            };
+            if let Some(id) = by_path.get(init.as_str()) {
+                if *id != src_file_id {
+                    return Some(*id);
+                }
+            }
+            return None;
+        }
+        let joined = normalize_joined_rel(base, &rel_mod);
+        if let Some(id) = resolve_candidate_path(&joined, src_file_id, by_path) {
+            return Some(id);
+        }
+        return None;
+    }
+
+    // 3. Walk qualified segments from right to left (`crate::helper::add_nums` -> `helper`).
+    let cleaned = trimmed.replace("::", "/").replace('.', "/");
+    let segments: Vec<&str> = cleaned
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "*")
+        .collect();
+    for seg in segments.iter().rev() {
+        // Avoid spurious cross-repo matches on ultra-generic file stems/keywords.
+        if matches!(
+            *seg,
+            "index"
+                | "mod"
+                | "lib"
+                | "main"
+                | "ts"
+                | "js"
+                | "py"
+                | "rs"
+                | "go"
+                | "crate"
+                | "self"
+                | "super"
+                | "std"
+                | "core"
+                | "alloc"
+        ) {
+            continue;
+        }
+        if let Some(ids) = by_stem.get(*seg) {
+            let best = ids
+                .iter()
+                .copied()
+                .filter(|id| *id != src_file_id)
+                .filter(|id| {
+                    let Some((_, cand_lang)) = meta_by_id.get(id) else {
+                        return false;
+                    };
+                    languages_compatible(src_lang, *cand_lang)
+                })
+                .max_by_key(|id| {
+                    let cand_path = meta_by_id.get(id).map_or("", |(p, _)| *p);
+                    (
+                        common_dir_prefix_len(src_path, cand_path),
+                        std::cmp::Reverse(cand_path),
+                    )
+                });
+            if best.is_some() {
+                return best;
+            }
+        }
+    }
+    None
+}
+
+fn resolve_candidate_path(
+    joined: &str,
+    src_file_id: i64,
+    by_path: &HashMap<&str, i64>,
+) -> Option<i64> {
+    if let Some(id) = by_path.get(joined) {
+        if *id != src_file_id {
+            return Some(*id);
+        }
+    }
+    for ext in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "py"] {
+        let cand = format!("{joined}.{ext}");
+        if let Some(id) = by_path.get(cand.as_str()) {
             if *id != src_file_id {
                 return Some(*id);
             }
         }
-        for ext in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "py"] {
-            let cand = format!("{joined}.{ext}");
-            if let Some(id) = by_path.get(cand.as_str()) {
-                if *id != src_file_id {
-                    return Some(*id);
-                }
-            }
-            let idx_cand = format!("{joined}/index.{ext}");
-            if let Some(id) = by_path.get(idx_cand.as_str()) {
-                if *id != src_file_id {
-                    return Some(*id);
-                }
+        let idx_cand = format!("{joined}/index.{ext}");
+        if let Some(id) = by_path.get(idx_cand.as_str()) {
+            if *id != src_file_id {
+                return Some(*id);
             }
         }
     }
-
-    let cleaned = trimmed.replace("::", "/").replace('.', "/");
-    let last_seg = cleaned.rsplit('/').find(|s| !s.is_empty() && *s != "*")?;
-    // Avoid spurious cross-repo matches on ultra-generic file stems.
-    if matches!(
-        last_seg,
-        "index" | "mod" | "lib" | "main" | "ts" | "js" | "py" | "rs" | "go"
-    ) {
-        return None;
+    let py_init = format!("{joined}/__init__.py");
+    if let Some(id) = by_path.get(py_init.as_str()) {
+        if *id != src_file_id {
+            return Some(*id);
+        }
     }
-    let ids = by_stem.get(last_seg)?;
-    ids.iter().copied().find(|id| *id != src_file_id)
+    None
+}
+
+fn languages_compatible(src: Option<LanguageId>, dst: Option<LanguageId>) -> bool {
+    match (src, dst) {
+        (None, _) | (_, None) => true,
+        (Some(a), Some(b)) if a == b => true,
+        (
+            Some(LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Tsx),
+            Some(LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Tsx),
+        ) => true,
+        _ => false,
+    }
+}
+
+fn common_dir_prefix_len(a: &str, b: &str) -> usize {
+    let a_dir = a.rsplit_once('/').map_or("", |(d, _)| d);
+    let b_dir = b.rsplit_once('/').map_or("", |(d, _)| d);
+    if a_dir.is_empty() || b_dir.is_empty() {
+        return 0;
+    }
+    a_dir
+        .split('/')
+        .zip(b_dir.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 fn normalize_joined_rel(base_dir: &Path, rel: &str) -> String {
@@ -1061,6 +1338,74 @@ fn normalize_joined_rel(base_dir: &Path, rel: &str) -> String {
     parts.join("/")
 }
 
+fn escape_like(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_line_bytes: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<Option<(u64, bool)>> {
+    out.clear();
+    let mut consumed = 0u64;
+    let mut truncated = false;
+    let mut saw_any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if !saw_any {
+                return Ok(None);
+            }
+            break;
+        }
+        saw_any = true;
+        if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
+            let chunk = &buf[..nl];
+            let space = max_line_bytes.saturating_sub(out.len());
+            let copy_len = chunk.len().min(space);
+            out.extend_from_slice(&chunk[..copy_len]);
+            if copy_len < chunk.len() {
+                truncated = true;
+            }
+            let step = nl + 1;
+            reader.consume(step);
+            consumed = consumed.saturating_add(step as u64);
+            break;
+        }
+        let len = buf.len();
+        let space = max_line_bytes.saturating_sub(out.len());
+        let copy_len = len.min(space);
+        out.extend_from_slice(&buf[..copy_len]);
+        if copy_len < len {
+            truncated = true;
+        }
+        reader.consume(len);
+        consumed = consumed.saturating_add(len as u64);
+    }
+    if !truncated && out.last() == Some(&b'\r') {
+        out.pop();
+    }
+    Ok(Some((consumed, truncated)))
+}
+
+fn decode_utf8_prefix(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(err) => {
+            let valid = err.valid_up_to();
+            std::str::from_utf8(&bytes[..valid]).unwrap_or("")
+        }
+    }
+}
+
 /// Turn arbitrary text into a safe FTS5 MATCH query (quoted tokens joined by spaces).
 #[must_use]
 pub fn sanitize_fts_query(raw: &str) -> String {
@@ -1076,23 +1421,56 @@ fn contains_word(line: &str, word: &str) -> bool {
     if word.is_empty() {
         return false;
     }
-    let bytes = line.as_bytes();
     let mut search_from = 0;
     while let Some(pos) = line[search_from..].find(word) {
         let abs = search_from + pos;
-        let before_ok = abs == 0 || !is_ident_char(bytes[abs - 1] as char);
+        let before_ok = line[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c));
         let after_pos = abs + word.len();
-        let after_ok = after_pos >= bytes.len() || !is_ident_char(bytes[after_pos] as char);
+        let after_ok = line[after_pos..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
         if before_ok && after_ok {
             return true;
         }
-        search_from = after_pos;
+        let step = line[abs..].chars().next().map_or(1, char::len_utf8);
+        search_from = abs + step;
     }
     false
 }
 
-const fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn levenshtein_chars(
+    a: &[char],
+    b: &[char],
+    prev: &mut Vec<usize>,
+    curr: &mut Vec<usize>,
+) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let cols = b.len() + 1;
+    prev.clear();
+    prev.extend(0..cols);
+    curr.resize(cols, 0);
+    for (i, ac) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, bc) in b.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(prev, curr);
+    }
+    prev[b.len()]
 }
 
 /// Standard Levenshtein distance for fuzzy symbol matching.
@@ -1100,21 +1478,7 @@ const fn is_ident_char(c: char) -> bool {
 pub fn levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
-    if a_chars.is_empty() {
-        return b_chars.len();
-    }
-    if b_chars.is_empty() {
-        return a_chars.len();
-    }
-    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
-    let mut curr: Vec<usize> = vec![0; b_chars.len() + 1];
-    for (i, ac) in a_chars.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, bc) in b_chars.iter().enumerate() {
-            let cost = usize::from(ac != bc);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b_chars.len()]
+    let mut prev = Vec::new();
+    let mut curr = Vec::new();
+    levenshtein_chars(&a_chars, &b_chars, &mut prev, &mut curr)
 }

@@ -5,5 +5,4 @@ Only crates explicitly listed below may use `#![deny(unsafe_code)]` with isolate
 
 | Crate | Module | Justification | Status |
 |---|---|---|---|
-| `kodai-sandbox` | `process_tree` | Unix `killpg`/`kill`, Linux `prctl(PR_SET_PDEATHSIG, SIGTERM)` in `pre_exec`, and Windows Job Objects (`CreateJobObjectW`, `SetInformationJobObject`, `AssignProcessToJobObject`, `TerminateJobObject`, `CloseHandle`) for process-tree kill switch | Active (`M02`, audited with `// SAFETY:` comments & tests) |
-| `kodai-engine` | *(planned M03/M05)* | Optional process/memory FFI if needed | Placeholder (no `unsafe` yet) |
+| `kodai-sandbox` | `process_tree` | Unix `killpg`/`kill`, Linux `prctl(PR_SET_PDEATHSIG, SIGTERM)` + `getpid`/`getppid` race guard in `pre_exec`, and Windows Job Objects (`CreateJobObjectW`, `std::mem::zeroed`, `SetInformationJobObject`, `AssignProcessToJobObject`, `TerminateJobObject`, `CloseHandle` via RAII `JobHandle`) for process-tree kill switch (`libc::kill` is test-only) | Active (`M02`, audited with `// SAFETY:` comments & tests) |

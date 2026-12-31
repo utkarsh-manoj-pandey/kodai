@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 async-trait.workspace = true
-dunce.workspace = true
+blake3.workspace = true
 ignore.workspace = true
 kodai-edit = { path = "../kodai-edit" }
 kodai-index = { path = "../kodai-index" }

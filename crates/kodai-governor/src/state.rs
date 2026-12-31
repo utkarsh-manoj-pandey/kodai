@@ -77,6 +77,8 @@ pub enum GovAction {
     PauseIndexing,
     /// Save KV prefix snapshot and unload local engine.
     Hibernate,
+    /// Wake/restore the local engine after returning from hibernation to Green pressure.
+    Wake,
     /// Fall back to configured cloud provider (only if user opted in and not `local_only`).
     CloudFallback,
     /// Checkpoint workspace and pause execution with resume guidance.
@@ -133,6 +135,7 @@ pub struct Governor<S: MemorySource> {
     calm_streak: u8,
     current_ctx: u32,
     current_kv: KvType,
+    hibernated: bool,
     history: VecDeque<MemSnapshot>,
 }
 
@@ -147,6 +150,7 @@ impl<S: MemorySource> Governor<S> {
             calm_streak: 0,
             current_ctx: initial_ctx.max(budget.min_ctx_size),
             current_kv: KvType::F16,
+            hibernated: false,
             history: VecDeque::with_capacity(MAX_SAMPLE_HISTORY),
         }
     }
@@ -229,9 +233,15 @@ impl<S: MemorySource> Governor<S> {
             self.calm_streak = 0;
         }
 
-        // Never emit mitigation actions when Green, only emit when escalating to a higher tier
-        // so recovering or staying in Orange/Red never spams duplicate relaunch/hibernate actions.
-        if self.state == Pressure::Green || self.state <= prev {
+        // When transitioning back to Green after hibernating, emit Wake once.
+        if self.state == Pressure::Green {
+            if prev > Pressure::Green && self.hibernated {
+                self.hibernated = false;
+                return vec![GovAction::Wake];
+            }
+            return Vec::new();
+        }
+        if self.state <= prev {
             return Vec::new();
         }
         self.actions_for_state(self.state)
@@ -246,21 +256,24 @@ impl<S: MemorySource> Governor<S> {
                 GovAction::CompactEarly,
             ],
             Pressure::Orange => {
+                let mut actions = vec![GovAction::PauseIndexing, GovAction::LowerBatch];
                 let next_kv = match self.current_kv {
                     KvType::F16 => KvType::Q8_0,
                     KvType::Q8_0 | KvType::Q4_0 => KvType::Q4_0,
                 };
-                self.current_kv = next_kv;
+                if next_kv != self.current_kv {
+                    self.current_kv = next_kv;
+                    actions.push(GovAction::QuantizeKv(next_kv));
+                }
                 let next_ctx = (self.current_ctx / 2).max(self.budget.min_ctx_size);
-                self.current_ctx = next_ctx;
-                vec![
-                    GovAction::PauseIndexing,
-                    GovAction::LowerBatch,
-                    GovAction::QuantizeKv(next_kv),
-                    GovAction::ReduceCtxNextLoad(next_ctx),
-                ]
+                if next_ctx < self.current_ctx {
+                    self.current_ctx = next_ctx;
+                    actions.push(GovAction::ReduceCtxNextLoad(next_ctx));
+                }
+                actions
             }
             Pressure::Red => {
+                self.hibernated = true;
                 let mut actions = vec![GovAction::PauseIndexing, GovAction::Hibernate];
                 if self.budget.allow_cloud_fallback {
                     actions.push(GovAction::CloudFallback);
@@ -274,27 +287,40 @@ impl<S: MemorySource> Governor<S> {
 }
 
 /// Compute effective utilization ratio (`0.0..`).
-/// When `rss_supported` is false, falls back to system RAM consumption ratio.
+/// When `rss_supported` is false or `budget_bytes == 0`, falls back to system RAM consumption ratio.
 #[must_use]
 pub fn compute_ratio(snap: MemSnapshot, budget_bytes: u64) -> f64 {
-    if snap.rss_supported && budget_bytes > 0 {
+    let raw = if snap.rss_supported && budget_bytes > 0 {
         snap.used_managed() as f64 / budget_bytes as f64
     } else if snap.sys_total > 0 {
         snap.sys_total.saturating_sub(snap.sys_available) as f64 / snap.sys_total as f64
+    } else {
+        0.0
+    };
+    if raw.is_finite() {
+        raw.max(0.0)
     } else {
         0.0
     }
 }
 
 /// Classify raw pressure level from utilization ratio and system free-RAM ratio.
+/// Handles `NaN`, non-finite ratios, and `sys_total == 0` safely.
 #[must_use]
 pub fn classify_pressure(ratio: f64, sys_total: u64, sys_available: u64) -> Pressure {
+    let safe_ratio = if ratio.is_nan() || ratio.is_sign_negative() {
+        0.0
+    } else if ratio.is_infinite() {
+        1.0
+    } else {
+        ratio
+    };
     let low_sys = sys_total > 0 && (sys_available as f64 / sys_total as f64) < 0.05;
-    if ratio >= 0.95 || low_sys {
+    if safe_ratio >= 0.95 || low_sys {
         Pressure::Red
-    } else if ratio >= 0.85 {
+    } else if safe_ratio >= 0.85 {
         Pressure::Orange
-    } else if ratio >= 0.70 {
+    } else if safe_ratio >= 0.70 {
         Pressure::Yellow
     } else {
         Pressure::Green

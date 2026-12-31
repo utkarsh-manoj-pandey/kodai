@@ -12,6 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 /// Maximum entries retained in [`LoopDetector`] history.
 pub const MAX_LOOP_WINDOW: usize = 32;
+/// Maximum bytes read from the non-Unix stop control port/token file.
+#[cfg(not(unix))]
+const MAX_STOP_PORT_FILE_BYTES: usize = 256;
+/// Timeout applied to stop control IPC operations.
+const STOP_IPC_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Hard resource budget enforced at the tool-call gate.
 #[derive(Debug, Clone)]
@@ -108,6 +113,13 @@ impl Budget {
         }
         let elapsed = usage.started_at.elapsed();
         if elapsed >= self.max_wall_clock {
+            if self.max_wall_clock < Duration::from_secs(1) {
+                return Err(BudgetExceeded {
+                    dimension: "wall_clock_ms",
+                    used: elapsed.as_millis() as u64,
+                    limit: self.max_wall_clock.as_millis() as u64,
+                });
+            }
             return Err(BudgetExceeded {
                 dimension: "wall_clock_secs",
                 used: elapsed.as_secs(),
@@ -273,10 +285,15 @@ impl KillSwitch {
     }
 
     /// Handle an interrupt signal (1st = graceful cancel, 2nd = force-kill).
-    /// Returns the new press count.
+    /// Returns the saturated press count (never wraps past `u8::MAX`).
     pub fn trigger_interrupt(&self) -> u8 {
-        let prev = self.presses.fetch_add(1, Ordering::SeqCst);
-        let count = prev.saturating_add(1);
+        let count = self
+            .presses
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                Some(prev.saturating_add(1))
+            })
+            .map(|prev| prev.saturating_add(1))
+            .unwrap_or(u8::MAX);
         self.token.cancel();
         if count >= 2 {
             self.force_killed.store(true, Ordering::SeqCst);
@@ -284,7 +301,7 @@ impl KillSwitch {
         count
     }
 
-    /// Whether force-kill was requested (second Ctrl+C).
+    /// Whether force-kill was requested (second Ctrl+C or second `kodai stop`).
     #[must_use]
     pub fn is_force_killed(&self) -> bool {
         self.force_killed.load(Ordering::SeqCst)
@@ -304,44 +321,61 @@ impl KillSwitch {
     }
 
     /// Start a local stop listener in `state_dir` so `kodai stop` can cancel this run.
+    ///
+    /// The listener stays alive after the first `STOP` until the returned
+    /// [`StopListenerGuard`] is dropped so a second `kodai stop` escalates to `force_killed`.
     #[cfg(unix)]
     pub fn spawn_stop_listener(&self, state_dir: &Path) -> std::io::Result<StopListenerGuard> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use tokio::io::AsyncReadExt;
         use tokio::net::UnixListener;
 
         std::fs::create_dir_all(state_dir)?;
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700))?;
         let sock_path = Self::control_endpoint(state_dir);
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path)?;
         std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+        let meta = std::fs::symlink_metadata(&sock_path)?;
+        let owner_id = (meta.dev(), meta.ino());
 
         let ks = self.clone();
+        let shutdown = CancellationToken::new();
+        let shutdown_task = shutdown.clone();
         let path_clone = sock_path.clone();
         let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = ks.token.cancelled() => break,
+                    _ = shutdown_task.cancelled() => break,
                     res = listener.accept() => {
                         if let Ok((mut stream, _)) = res {
                             let mut buf = [0u8; 16];
-                            let _ = stream.read(&mut buf).await;
-                            ks.trigger_interrupt();
-                            break;
+                            if let Ok(Ok(n)) = tokio::time::timeout(
+                                STOP_IPC_TIMEOUT,
+                                stream.read(&mut buf),
+                            ).await {
+                                if buf[..n].trim_ascii() == b"STOP" {
+                                    ks.trigger_interrupt();
+                                }
+                            }
                         }
                     }
                 }
             }
-            let _ = std::fs::remove_file(&path_clone);
+            remove_owned_socket(&path_clone, owner_id);
         });
 
         Ok(StopListenerGuard {
             path: sock_path,
+            #[cfg(unix)]
+            owner_id,
+            shutdown,
             handle,
         })
     }
 
-    /// Start a local stop listener in `state_dir` on non-Unix platforms (localhost TCP port file).
+    /// Start a local stop listener in `state_dir` on non-Unix platforms
+    /// (loopback TCP port + random per-launch hex token).
     #[cfg(not(unix))]
     pub fn spawn_stop_listener(&self, state_dir: &Path) -> std::io::Result<StopListenerGuard> {
         use tokio::io::AsyncReadExt;
@@ -354,22 +388,36 @@ impl KillSwitch {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let addr = std_listener.local_addr()?;
-        std::fs::write(&port_path, addr.to_string())?;
+        let token = generate_stop_token();
+        std::fs::write(&port_path, format!("{addr} {token}\n"))?;
         let _guard = rt.enter();
         let listener = TcpListener::from_std(std_listener)?;
 
         let ks = self.clone();
+        let shutdown = CancellationToken::new();
+        let shutdown_task = shutdown.clone();
         let path_clone = port_path.clone();
+        let expected_payload = format!("STOP {token}");
         let handle = rt.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = ks.token.cancelled() => break,
+                    _ = shutdown_task.cancelled() => break,
                     res = listener.accept() => {
-                        if let Ok((mut stream, _)) = res {
-                            let mut buf = [0u8; 16];
-                            let _ = stream.read(&mut buf).await;
-                            ks.trigger_interrupt();
-                            break;
+                        if let Ok((mut stream, peer)) = res {
+                            if !peer.ip().is_loopback() {
+                                continue;
+                            }
+                            let mut buf = [0u8; 128];
+                            if let Ok(Ok(n)) = tokio::time::timeout(
+                                STOP_IPC_TIMEOUT,
+                                stream.read(&mut buf),
+                            ).await {
+                                if let Ok(msg) = std::str::from_utf8(&buf[..n]) {
+                                    if msg.trim() == expected_payload {
+                                        ks.trigger_interrupt();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -379,6 +427,7 @@ impl KillSwitch {
 
         Ok(StopListenerGuard {
             path: port_path,
+            shutdown,
             handle,
         })
     }
@@ -390,36 +439,137 @@ impl KillSwitch {
         use tokio::net::UnixStream;
 
         let sock_path = Self::control_endpoint(state_dir);
-        let mut stream = UnixStream::connect(&sock_path).await?;
-        stream.write_all(b"STOP\n").await?;
+        let mut stream = tokio::time::timeout(STOP_IPC_TIMEOUT, UnixStream::connect(&sock_path))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stop connect timed out")
+            })??;
+        tokio::time::timeout(STOP_IPC_TIMEOUT, stream.write_all(b"STOP\n"))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stop write timed out")
+            })??;
         Ok(())
     }
 
-    /// Send a stop signal on non-Unix platforms (via localhost port file).
+    /// Send a stop signal on non-Unix platforms (via localhost port + token file).
     #[cfg(not(unix))]
     pub async fn send_stop(state_dir: &Path) -> std::io::Result<()> {
+        use std::io::Read;
         use tokio::io::AsyncWriteExt;
         use tokio::net::TcpStream;
 
         let port_path = Self::control_endpoint(state_dir);
-        let raw = std::fs::read_to_string(&port_path)?;
-        let addr = raw.trim();
-        let mut stream = TcpStream::connect(addr).await?;
-        stream.write_all(b"STOP\n").await?;
+        let file = std::fs::File::open(&port_path)?;
+        let mut raw = String::new();
+        file.take((MAX_STOP_PORT_FILE_BYTES + 1) as u64)
+            .read_to_string(&mut raw)?;
+        if raw.len() > MAX_STOP_PORT_FILE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stop port file exceeds maximum size",
+            ));
+        }
+        let mut parts = raw.split_whitespace();
+        let addr_str = parts.next().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "missing stop listener addr",
+            )
+        })?;
+        let token = parts.next().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "missing stop listener token",
+            )
+        })?;
+        let addr: std::net::SocketAddr = addr_str.parse().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid stop listener addr",
+            )
+        })?;
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing non-loopback stop listener address",
+            ));
+        }
+        let mut stream = tokio::time::timeout(STOP_IPC_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stop connect timed out")
+            })??;
+        let payload = format!("STOP {token}\n");
+        tokio::time::timeout(STOP_IPC_TIMEOUT, stream.write_all(payload.as_bytes()))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stop write timed out")
+            })??;
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn remove_owned_socket(path: &Path, owner_id: (u64, u64)) {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if (meta.dev(), meta.ino()) == owner_id {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn generate_stop_token() -> String {
+    use sha2::{Digest, Sha256};
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = Sha256::new();
+    // Mix four fresh `RandomState` seeds (backed by OS CSPRNG in `std`) with PID,
+    // timestamp nanos, and monotonic counter without adding extra crate dependencies.
+    for i in 0u64..4 {
+        let val = RandomState::new().hash_one(i);
+        hasher.update(val.to_le_bytes());
+    }
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(TOKEN_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.update(nanos.to_le_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Guard cleaning up the stop listener socket/file on drop.
 #[derive(Debug)]
 pub struct StopListenerGuard {
     path: PathBuf,
+    #[cfg(unix)]
+    owner_id: (u64, u64),
+    shutdown: CancellationToken,
     handle: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for StopListenerGuard {
     fn drop(&mut self) {
+        self.shutdown.cancel();
         self.handle.abort();
+        #[cfg(unix)]
+        remove_owned_socket(&self.path, self.owner_id);
+        #[cfg(not(unix))]
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -429,7 +579,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn budget_enforces_limits() {
+    fn budget_enforces_limits_and_subsecond_wall_clock() {
         let budget = Budget {
             max_steps: 2,
             ..Default::default()
@@ -438,6 +588,18 @@ mod tests {
         assert!(budget.check(&usage).is_ok());
         usage.steps = 2;
         assert!(budget.check(&usage).is_err());
+
+        let sub_sec = Budget {
+            max_wall_clock: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let fast_usage = BudgetUsage {
+            started_at: Instant::now() - Duration::from_millis(100),
+            ..Default::default()
+        };
+        let err = sub_sec.check(&fast_usage).expect_err("should trip");
+        assert_eq!(err.dimension, "wall_clock_ms");
+        assert!(err.limit == 50 && err.used >= 100);
     }
 
     #[test]
@@ -459,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_switch_tracks_graceful_then_force() {
+    fn kill_switch_tracks_graceful_then_force_and_saturates() {
         let ks = KillSwitch::new();
         assert!(!ks.token().is_cancelled());
         assert_eq!(ks.trigger_interrupt(), 1);
@@ -467,5 +629,66 @@ mod tests {
         assert!(!ks.is_force_killed());
         assert_eq!(ks.trigger_interrupt(), 2);
         assert!(ks.is_force_killed());
+
+        for _ in 0..300 {
+            let count = ks.trigger_interrupt();
+            assert!(count >= 2, "press count must saturate, never wrap");
+        }
+        assert_eq!(ks.trigger_interrupt(), u8::MAX);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_stop_listener_sets_0700_ignores_bad_payload_and_escalates_on_second_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::UnixStream;
+
+        let dir = TempDir::new().expect("tempdir");
+        let state_dir = dir.path().join("state");
+        let ks = KillSwitch::new();
+        let guard = ks.spawn_stop_listener(&state_dir).expect("spawn listener");
+
+        let mode = std::fs::metadata(&state_dir)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Bad payload must be ignored.
+        let sock_path = KillSwitch::control_endpoint(&state_dir);
+        let mut s = UnixStream::connect(&sock_path).await.expect("connect");
+        s.write_all(b"NOPE\n").await.expect("write");
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!ks.token().is_cancelled());
+
+        // First valid stop cancels gracefully without force_kill.
+        KillSwitch::send_stop(&state_dir).await.expect("stop 1");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(ks.token().is_cancelled());
+        assert!(!ks.is_force_killed());
+
+        // Second valid stop triggers force_killed because listener stayed alive.
+        KillSwitch::send_stop(&state_dir).await.expect("stop 2");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(ks.is_force_killed());
+
+        // Replace socket inode before drop -> guard must not unlink unrelated socket.
+        let replaced_ino = {
+            std::fs::remove_file(&sock_path).expect("rm");
+            std::fs::write(&sock_path, b"other").expect("write other");
+            use std::os::unix::fs::MetadataExt;
+            std::fs::symlink_metadata(&sock_path).expect("m").ino()
+        };
+        drop(guard);
+        assert!(sock_path.exists());
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::symlink_metadata(&sock_path).expect("m2").ino(),
+            replaced_ino
+        );
     }
 }

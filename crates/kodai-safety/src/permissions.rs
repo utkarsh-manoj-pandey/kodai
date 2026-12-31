@@ -2,13 +2,19 @@
 //! and untrusted-content taint tracking.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::Path;
 
-use globset::GlobBuilder;
+use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+/// Maximum persisted approvals file size accepted on load (256 KiB).
+const MAX_APPROVALS_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum persisted approval rules accepted on load.
+const MAX_APPROVALS_RULES: usize = 256;
 
 /// Autonomy mode governing default rule bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -135,26 +141,27 @@ impl PermissionRule {
     /// Specificity score (higher = more specific).
     #[must_use]
     pub fn specificity(&self) -> u32 {
-        let mut score = 1; // tool match
-        if self.argv0.is_some() {
-            score += 10;
+        let mut score = 1u32; // tool match
+        if self.argv0.is_some() || !self.any_of_argv0.is_empty() {
+            score = score.saturating_add(10);
         }
-        if !self.any_of_argv0.is_empty() {
-            score += 5;
-        }
-        score += (self.args_prefix.len() as u32) * 4;
+        let prefix_score = (self.args_prefix.len() as u32).saturating_mul(4);
+        score = score.saturating_add(prefix_score);
         if self.path_glob.is_some() {
-            score += 8;
+            score = score.saturating_add(8);
         }
         score
     }
 
-    fn matches(&self, req: &ActionRequest) -> bool {
+    fn matches(&self, req: &ActionRequest, compiled_glob: Option<&GlobMatcher>) -> bool {
         if self.tool != "*" && self.tool != req.tool {
             return false;
         }
         if let Some(ref expected_argv0) = self.argv0 {
-            if req.argv0.as_deref() != Some(expected_argv0.as_str()) {
+            let Some(ref actual) = req.argv0 else {
+                return false;
+            };
+            if normalize_argv0(actual) != normalize_argv0(expected_argv0) {
                 return false;
             }
         }
@@ -162,7 +169,12 @@ impl PermissionRule {
             let Some(ref actual) = req.argv0 else {
                 return false;
             };
-            if !self.any_of_argv0.iter().any(|a| a == actual) {
+            let norm_actual = normalize_argv0(actual);
+            if !self
+                .any_of_argv0
+                .iter()
+                .any(|a| normalize_argv0(a) == norm_actual)
+            {
                 return false;
             }
         }
@@ -174,15 +186,14 @@ impl PermissionRule {
                 return false;
             }
         }
-        if let Some(ref glob_pat) = self.path_glob {
+        if self.path_glob.is_some() {
             let Some(ref path) = req.path else {
                 return false;
             };
-            let Ok(glob) = GlobBuilder::new(glob_pat).case_insensitive(true).build() else {
+            let Some(matcher) = compiled_glob else {
                 return false;
             };
-            let matcher = glob.compile_matcher();
-            let norm = path.replace('\\', "/");
+            let norm = normalize_match_path(path);
             if !matcher.is_match(&norm) {
                 return false;
             }
@@ -235,13 +246,16 @@ pub struct RuleSet {
     pub rules: Vec<PermissionRule>,
     /// Warnings about rules shadowed by earlier/identical-specificity rules.
     pub warnings: Vec<String>,
+    /// Precompiled case-insensitive glob matchers aligned with `rules`.
+    compiled_globs: Vec<Option<GlobMatcher>>,
 }
 
 impl RuleSet {
-    /// Validate a list of [`PermissionRule`]s, rejecting contradictions and
-    /// flagging shadowed rules.
+    /// Validate a list of [`PermissionRule`]s, rejecting contradictions,
+    /// precompiling path globs, and flagging shadowed rules.
     pub fn from_rules(rules: Vec<PermissionRule>) -> Result<Self, PermissionError> {
         let mut warnings = Vec::new();
+        let mut compiled_globs = Vec::with_capacity(rules.len());
         for (i, r) in rules.iter().enumerate() {
             if r.tool.trim().is_empty() {
                 return Err(PermissionError::InvalidRules {
@@ -253,13 +267,19 @@ impl RuleSet {
                     reason: format!("rule #{i} cannot set both `argv0` and `any_of_argv0`"),
                 });
             }
-            if let Some(ref pat) = r.path_glob {
-                GlobBuilder::new(pat)
+            let matcher = if let Some(ref pat) = r.path_glob {
+                let norm_pat = normalize_glob_pattern(pat);
+                let glob = GlobBuilder::new(&norm_pat)
+                    .case_insensitive(true)
                     .build()
                     .map_err(|e| PermissionError::InvalidRules {
                         reason: format!("rule #{i} has invalid `path_glob` '{pat}': {e}"),
                     })?;
-            }
+                Some(glob.compile_matcher())
+            } else {
+                None
+            };
+            compiled_globs.push(matcher);
             for (j, other) in rules.iter().enumerate().skip(i + 1) {
                 if same_selector(r, other) {
                     if r.decision != other.decision {
@@ -278,16 +298,69 @@ impl RuleSet {
                 }
             }
         }
-        Ok(Self { rules, warnings })
+        Ok(Self {
+            rules,
+            warnings,
+            compiled_globs,
+        })
     }
 }
 
 fn same_selector(a: &PermissionRule, b: &PermissionRule) -> bool {
     a.tool == b.tool
-        && a.argv0 == b.argv0
-        && a.any_of_argv0 == b.any_of_argv0
+        && a.argv0.as_deref().map(normalize_argv0) == b.argv0.as_deref().map(normalize_argv0)
+        && a.any_of_argv0
+            .iter()
+            .map(|s| normalize_argv0(s))
+            .collect::<Vec<_>>()
+            == b.any_of_argv0
+                .iter()
+                .map(|s| normalize_argv0(s))
+                .collect::<Vec<_>>()
         && a.args_prefix == b.args_prefix
-        && a.path_glob == b.path_glob
+        && a.path_glob.as_deref().map(normalize_glob_pattern)
+            == b.path_glob.as_deref().map(normalize_glob_pattern)
+}
+
+fn normalize_argv0(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let lower = base.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(stripped) = lower.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    lower
+}
+
+fn normalize_glob_pattern(pat: &str) -> String {
+    let mut s = pat.replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    while let Some(rest) = s.strip_prefix('/') {
+        s = rest.to_string();
+    }
+    s
+}
+
+fn normalize_match_path(raw: &str) -> String {
+    let replaced = raw.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|p| *p != "..") {
+                    parts.pop();
+                } else {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
 }
 
 /// Request evaluated by [`decide`].
@@ -338,8 +411,9 @@ pub fn decide(req: &ActionRequest, ctx: &PolicyCtx) -> Decision {
     let mut best_ask: Option<(u32, &PermissionRule)> = None;
     let mut best_deny: Option<(u32, &PermissionRule)> = None;
 
-    for rule in &ctx.rules.rules {
-        if !rule.matches(req) {
+    for (idx, rule) in ctx.rules.rules.iter().enumerate() {
+        let matcher = ctx.rules.compiled_globs.get(idx).and_then(Option::as_ref);
+        if !rule.matches(req, matcher) {
             continue;
         }
         let spec = rule.specificity();
@@ -371,12 +445,20 @@ pub fn decide(req: &ActionRequest, ctx: &PolicyCtx) -> Decision {
         );
     }
 
-    // Plan mode denies all mutating actions.
-    if ctx.mode == AutonomyMode::Plan && req.is_mutating {
-        return Decision::Deny(format!(
-            "plan mode is read-only; mutating tool '{}' is denied",
-            req.tool
-        ));
+    // Plan mode denies all mutating actions and asks for sensitive non-mutating reads/network.
+    if ctx.mode == AutonomyMode::Plan {
+        if req.is_mutating {
+            return Decision::Deny(format!(
+                "plan mode is read-only; mutating tool '{}' is denied",
+                req.tool
+            ));
+        }
+        if req.sensitive != SensitiveClass::None {
+            return Decision::Ask(format!(
+                "plan mode requires confirmation for sensitive action ({:?}) on tool '{}'",
+                req.sensitive, req.tool
+            ));
+        }
     }
 
     // Taint tracking forces sensitive classes to Ask regardless of Allow rules.
@@ -418,7 +500,7 @@ pub fn decide(req: &ActionRequest, ctx: &PolicyCtx) -> Decision {
     }
 
     match ctx.mode {
-        AutonomyMode::Plan => Decision::Allow, // non-mutating already handled above
+        AutonomyMode::Plan => Decision::Allow, // non-mutating non-sensitive handled above
         AutonomyMode::Ask => {
             Decision::Ask(format!("tool '{}' requires approval in Ask mode", req.tool))
         }
@@ -452,14 +534,87 @@ struct ApprovalsFile {
     approvals: Vec<PersistedApproval>,
 }
 
-/// Load and verify persisted project approvals (refuses widening or tampered hashes).
-pub fn load_project_approvals(path: &Path) -> Result<Vec<PermissionRule>, PermissionError> {
-    if !path.exists() {
-        return Ok(Vec::new());
+fn validate_persisted_rule(rule: &PermissionRule) -> Result<(), String> {
+    if rule.tool.trim().is_empty() || rule.tool == "*" || rule.decision != RuleDecision::Allow {
+        return Err("only exact, non-wildcard Allow rules may be persisted".to_string());
     }
-    let raw = fs::read_to_string(path).map_err(|e| PermissionError::TamperedStore {
+    let tool_lower = rule.tool.to_ascii_lowercase();
+    if matches!(
+        tool_lower.as_str(),
+        "shell" | "exec" | "bash" | "sh" | "zsh" | "cmd" | "powershell" | "pwsh"
+    ) {
+        let has_argv = rule.argv0.as_deref().is_some_and(|a| !a.trim().is_empty())
+            || (!rule.any_of_argv0.is_empty()
+                && rule.any_of_argv0.iter().all(|a| !a.trim().is_empty()));
+        if !has_argv || rule.args_prefix.is_empty() {
+            return Err(
+                "shell approvals must specify `argv0`/`any_of_argv0` and a non-empty `args_prefix`"
+                    .to_string(),
+            );
+        }
+    }
+    if matches!(
+        tool_lower.as_str(),
+        "write_file"
+            | "edit"
+            | "read_file"
+            | "delete_file"
+            | "delete"
+            | "patch"
+            | "search"
+            | "grep"
+    ) {
+        let Some(ref glob) = rule.path_glob else {
+            return Err(format!(
+                "file tool '{}' approval must specify a narrow `path_glob`",
+                rule.tool
+            ));
+        };
+        let norm = normalize_glob_pattern(glob.trim());
+        if norm.is_empty() || matches!(norm.as_str(), "*" | "**" | "**/*") {
+            return Err(format!(
+                "file tool '{}' approval cannot use overly broad `path_glob` '{glob}'",
+                rule.tool
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Load and verify persisted project approvals (refuses symlinks, oversized files,
+/// widening rules, and tampered hashes).
+pub fn load_project_approvals(path: &Path) -> Result<Vec<PermissionRule>, PermissionError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(PermissionError::TamperedStore {
+                reason: format!("cannot stat '{}': {e}", path.display()),
+            });
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(PermissionError::TamperedStore {
+            reason: format!("approvals store '{}' is not a regular file", path.display()),
+        });
+    }
+    let f = File::open(path).map_err(|e| PermissionError::TamperedStore {
         reason: format!("cannot read '{}': {e}", path.display()),
     })?;
+    let mut raw = String::new();
+    f.take(MAX_APPROVALS_FILE_BYTES.saturating_add(1))
+        .read_to_string(&mut raw)
+        .map_err(|e| PermissionError::TamperedStore {
+            reason: format!("cannot read '{}': {e}", path.display()),
+        })?;
+    if raw.len() as u64 > MAX_APPROVALS_FILE_BYTES {
+        return Err(PermissionError::TamperedStore {
+            reason: format!(
+                "approvals store '{}' exceeds size cap ({MAX_APPROVALS_FILE_BYTES} bytes)",
+                path.display()
+            ),
+        });
+    }
     let file: ApprovalsFile = toml::from_str(&raw).map_err(|e| PermissionError::TamperedStore {
         reason: format!("invalid approvals TOML: {e}"),
     })?;
@@ -468,7 +623,12 @@ pub fn load_project_approvals(path: &Path) -> Result<Vec<PermissionRule>, Permis
             reason: format!("unsupported approvals version {}", file.version),
         });
     }
-    let mut out = Vec::new();
+    if file.approvals.len() > MAX_APPROVALS_RULES {
+        return Err(PermissionError::TamperedStore {
+            reason: format!("approvals store exceeds rule count cap ({MAX_APPROVALS_RULES})"),
+        });
+    }
+    let mut out = Vec::with_capacity(file.approvals.len());
     for entry in file.approvals {
         let computed = sha256_hex(entry.exact_rule_toml.as_bytes());
         if computed != entry.rule_sha256 {
@@ -480,76 +640,95 @@ pub fn load_project_approvals(path: &Path) -> Result<Vec<PermissionRule>, Permis
             toml::from_str(&entry.exact_rule_toml).map_err(|e| PermissionError::TamperedStore {
                 reason: format!("corrupt persisted rule: {e}"),
             })?;
-        // Never allow wildcard widening in persisted project approvals.
-        if rule.tool == "*" || rule.decision != RuleDecision::Allow {
-            return Err(PermissionError::TamperedStore {
-                reason: "persisted project approval attempted wildcard or non-allow rule"
-                    .to_string(),
-            });
-        }
+        validate_persisted_rule(&rule).map_err(|reason| PermissionError::TamperedStore {
+            reason: format!("persisted project approval rejected: {reason}"),
+        })?;
         out.push(rule);
     }
+    RuleSet::from_rules(out.clone()).map_err(|e| PermissionError::TamperedStore {
+        reason: format!("persisted rule set invalid: {e}"),
+    })?;
     Ok(out)
+}
+
+fn effective_parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
 }
 
 /// Save a single exact `Allow` rule to `.kodai/approvals.toml` with its SHA-256 hash.
 pub fn save_project_approval(path: &Path, rule: &PermissionRule) -> Result<(), PermissionError> {
-    if rule.tool == "*" || rule.decision != RuleDecision::Allow {
+    validate_persisted_rule(rule).map_err(|reason| PermissionError::InvalidRules { reason })?;
+    let mut existing_rules = load_project_approvals(path)?;
+    if existing_rules.len() >= MAX_APPROVALS_RULES && !existing_rules.contains(rule) {
         return Err(PermissionError::InvalidRules {
-            reason: "only exact, non-wildcard Allow rules may be persisted".to_string(),
+            reason: format!("project approval store reached cap ({MAX_APPROVALS_RULES})"),
         });
     }
-    let mut existing = if path.exists() {
-        let verified = load_project_approvals(path)?;
-        let mut approvals = Vec::with_capacity(verified.len());
-        for existing_rule in verified {
-            let exact_toml =
-                toml::to_string(&existing_rule).map_err(|e| PermissionError::InvalidRules {
-                    reason: format!("failed to re-serialize verified rule: {e}"),
-                })?;
-            let hash = sha256_hex(exact_toml.as_bytes());
-            approvals.push(PersistedApproval {
-                exact_rule_toml: exact_toml,
-                rule_sha256: hash,
-            });
-        }
-        ApprovalsFile {
-            version: 1,
-            approvals,
-        }
-    } else {
-        ApprovalsFile {
-            version: 1,
-            approvals: Vec::new(),
-        }
-    };
 
-    let exact_toml = toml::to_string(rule).map_err(|e| PermissionError::InvalidRules {
+    let exact_new = toml::to_string(rule).map_err(|e| PermissionError::InvalidRules {
         reason: format!("failed to serialize rule: {e}"),
     })?;
-    let hash = sha256_hex(exact_toml.as_bytes());
-    if !existing.approvals.iter().any(|a| a.rule_sha256 == hash) {
-        existing.approvals.push(PersistedApproval {
+    let new_hash = sha256_hex(exact_new.as_bytes());
+
+    let mut approvals = Vec::with_capacity(existing_rules.len().saturating_add(1));
+    let mut seen_new = false;
+    for existing_rule in &existing_rules {
+        let exact_toml =
+            toml::to_string(existing_rule).map_err(|e| PermissionError::InvalidRules {
+                reason: format!("failed to re-serialize verified rule: {e}"),
+            })?;
+        let hash = sha256_hex(exact_toml.as_bytes());
+        if hash == new_hash {
+            seen_new = true;
+        }
+        approvals.push(PersistedApproval {
             exact_rule_toml: exact_toml,
             rule_sha256: hash,
         });
     }
+    if !seen_new {
+        existing_rules.push(rule.clone());
+        RuleSet::from_rules(existing_rules)?;
+        approvals.push(PersistedApproval {
+            exact_rule_toml: exact_new,
+            rule_sha256: new_hash,
+        });
+    } else {
+        RuleSet::from_rules(existing_rules)?;
+    }
+
+    let existing = ApprovalsFile {
+        version: 1,
+        approvals,
+    };
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| PermissionError::InvalidRules {
-            reason: format!("failed to create '{}': {e}", parent.display()),
-        })?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| PermissionError::InvalidRules {
+                reason: format!("failed to create '{}': {e}", parent.display()),
+            })?;
+        }
     }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(PermissionError::TamperedStore {
+                reason: format!("refusing to overwrite symlink '{}'", path.display()),
+            });
+        }
+    }
+
     let serialized =
         toml::to_string_pretty(&existing).map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to serialize approvals file: {e}"),
         })?;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = effective_parent_dir(path);
     let mut tmp =
         tempfile::NamedTempFile::new_in(parent).map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to create temp file in '{}': {e}", parent.display()),
         })?;
-    use std::io::Write;
     tmp.write_all(serialized.as_bytes())
         .map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to write temp approvals file: {e}"),
@@ -559,21 +738,30 @@ pub fn save_project_approval(path: &Path, rule: &PermissionRule) -> Result<(), P
         .map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to fsync temp approvals file: {e}"),
         })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600));
+    }
     tmp.persist(path)
         .map_err(|e| PermissionError::InvalidRules {
             reason: format!("failed to commit '{}': {}", path.display(), e.error),
         })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
+    let digest = Sha256::digest(bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(64);
     for b in digest {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
 }
@@ -631,6 +819,107 @@ mod tests {
     }
 
     #[test]
+    fn plan_mode_asks_for_non_mutating_sensitive_even_with_allow_rule() {
+        let rules = RuleSet::from_rules(vec![PermissionRule {
+            tool: "web_fetch".to_string(),
+            argv0: None,
+            any_of_argv0: vec![],
+            args_prefix: vec![],
+            path_glob: None,
+            decision: RuleDecision::Allow,
+            reason: None,
+        }])
+        .expect("rules");
+        let ctx = PolicyCtx {
+            mode: AutonomyMode::Plan,
+            rules,
+            ..Default::default()
+        };
+        let req = ActionRequest {
+            tool: "web_fetch".to_string(),
+            argv0: None,
+            args: vec![],
+            path: None,
+            is_mutating: false,
+            sensitive: SensitiveClass::Network,
+        };
+        assert!(matches!(decide(&req, &ctx), Decision::Ask(_)));
+    }
+
+    #[test]
+    fn specificity_tie_lets_any_of_argv0_ask_beat_argv0_allow_and_normalizes_argv0_and_paths() {
+        let rules = RuleSet::from_rules(vec![
+            PermissionRule {
+                tool: "shell".to_string(),
+                argv0: Some("cargo".to_string()),
+                any_of_argv0: vec![],
+                args_prefix: vec![],
+                path_glob: None,
+                decision: RuleDecision::Allow,
+                reason: None,
+            },
+            PermissionRule {
+                tool: "shell".to_string(),
+                argv0: None,
+                any_of_argv0: vec!["cargo".to_string(), "npm".to_string()],
+                args_prefix: vec![],
+                path_glob: None,
+                decision: RuleDecision::Ask,
+                reason: Some("confirm package manager".to_string()),
+            },
+            PermissionRule {
+                tool: "edit".to_string(),
+                argv0: None,
+                any_of_argv0: vec![],
+                args_prefix: vec![],
+                path_glob: Some("src/**".to_string()),
+                decision: RuleDecision::Allow,
+                reason: None,
+            },
+        ])
+        .expect("rules");
+
+        let ctx = PolicyCtx {
+            mode: AutonomyMode::Auto,
+            rules,
+            ..Default::default()
+        };
+        // Normalized `/usr/bin/Cargo.EXE` matches both; equal specificity -> Ask wins.
+        let dec = decide(
+            &shell_req(
+                "/usr/bin/Cargo.EXE",
+                &["test"],
+                SensitiveClass::ShellSideEffect,
+            ),
+            &ctx,
+        );
+        assert!(matches!(dec, Decision::Ask(_)));
+
+        // `./src/a/../lib.rs` normalizes to `src/lib.rs` -> matches `src/**`.
+        let edit_ok = ActionRequest {
+            tool: "edit".to_string(),
+            argv0: None,
+            args: vec![],
+            path: Some("./src/a/../lib.rs".to_string()),
+            is_mutating: true,
+            sensitive: SensitiveClass::None,
+        };
+        assert_eq!(decide(&edit_ok, &ctx), Decision::Allow);
+
+        // `../src/lib.rs` must NOT match `src/**`.
+        let edit_escape = ActionRequest {
+            path: Some("../src/lib.rs".to_string()),
+            ..edit_ok
+        };
+        // In Auto mode without sensitive class it falls through to Auto Allow unless we test Ask mode.
+        let ask_ctx = PolicyCtx {
+            mode: AutonomyMode::Ask,
+            ..ctx
+        };
+        assert!(matches!(decide(&edit_escape, &ask_ctx), Decision::Ask(_)));
+    }
+
+    #[test]
     fn taint_forces_ask_even_when_allow_rule_matches() {
         let rules = RuleSet::from_rules(vec![PermissionRule {
             tool: "shell".to_string(),
@@ -658,7 +947,6 @@ mod tests {
         );
         assert!(matches!(dec, Decision::Ask(_)));
 
-        // After explicit user confirmation, taint clears and Allow applies again.
         let mut ctx2 = ctx;
         ctx2.taint.clear_on_user_confirmation();
         let dec2 = decide(
@@ -669,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_contradictory_rules_and_detects_tampered_persisted_approvals() {
+    fn rejects_contradictory_rules_widening_and_tampered_persisted_approvals() {
         let err = RuleSet::from_rules(vec![
             PermissionRule {
                 tool: "edit".to_string(),
@@ -692,8 +980,46 @@ mod tests {
         ]);
         assert!(matches!(err, Err(PermissionError::Contradiction { .. })));
 
+        assert_eq!(
+            effective_parent_dir(Path::new("approvals.toml")),
+            Path::new(".")
+        );
+
         let dir = TempDir::new().expect("tempdir");
         let store = dir.path().join("approvals.toml");
+
+        // Bare shell without argv0/args_prefix and broad file globs must be rejected.
+        let bare_shell = PermissionRule {
+            tool: "shell".to_string(),
+            argv0: None,
+            any_of_argv0: vec![],
+            args_prefix: vec![],
+            path_glob: None,
+            decision: RuleDecision::Allow,
+            reason: None,
+        };
+        let shell_no_prefix = PermissionRule {
+            argv0: Some("cargo".to_string()),
+            ..bare_shell.clone()
+        };
+        let broad_write = PermissionRule {
+            tool: "write_file".to_string(),
+            argv0: None,
+            any_of_argv0: vec![],
+            args_prefix: vec![],
+            path_glob: Some("**".to_string()),
+            decision: RuleDecision::Allow,
+            reason: None,
+        };
+        let no_glob_write = PermissionRule {
+            path_glob: None,
+            ..broad_write.clone()
+        };
+        assert!(save_project_approval(&store, &bare_shell).is_err());
+        assert!(save_project_approval(&store, &shell_no_prefix).is_err());
+        assert!(save_project_approval(&store, &broad_write).is_err());
+        assert!(save_project_approval(&store, &no_glob_write).is_err());
+
         let rule = PermissionRule {
             tool: "shell".to_string(),
             argv0: Some("cargo".to_string()),

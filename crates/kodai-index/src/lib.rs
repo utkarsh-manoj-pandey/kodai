@@ -13,9 +13,9 @@ pub mod watcher;
 pub use error::IndexError;
 pub use extract::{extract_file, ExtractedImport, ExtractedSymbol, FileExtraction};
 pub use indexer::{
-    index_path, index_workspace, is_binary_bytes, join_normalized, normalize_rel_path,
-    FileIndexStatus, IndexController, IndexReport, IndexerConfig, DEFAULT_MAX_FILE_BYTES,
-    DEFAULT_MAX_FTS_BYTES, DEFAULT_MAX_QUEUE_ITEMS,
+    index_path, index_paths_batch, index_workspace, is_binary_bytes, join_normalized,
+    normalize_rel_path, FileIndexStatus, IndexController, IndexReport, IndexerConfig,
+    DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_FTS_BYTES, DEFAULT_MAX_QUEUE_ITEMS,
 };
 pub use language::{compiled_languages, LanguageId};
 pub use store::{
