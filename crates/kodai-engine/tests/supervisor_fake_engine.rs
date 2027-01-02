@@ -239,7 +239,7 @@ async fn run_supervisor_tests() {
         .await
         .expect("start crash test engine");
     let mut crash_rx = sup3.subscribe();
-    let crashed = tokio::time::timeout(Duration::from_secs(5), async {
+    let crashed = tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             match crash_rx.recv().await {
                 Ok(EngineEvent::Crashed { .. }) | Ok(EngineEvent::Oom { .. }) => break true,

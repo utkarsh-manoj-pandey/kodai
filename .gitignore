@@ -22,4 +22,6 @@ id_ed25519*
 Thumbs.db
 .idea/
 .vscode/
+__pycache__/
+*.py[cod]
 /push_to_github.py

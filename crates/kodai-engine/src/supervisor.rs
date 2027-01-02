@@ -412,39 +412,39 @@ impl EngineSupervisor {
                     continue;
                 }
                 consecutive_failures += 1;
-                if consecutive_failures >= 3 {
-                    let wait_res = child_mon
-                        .lock()
-                        .ok()
-                        .and_then(|mut g| g.as_mut().and_then(|m| m.child.try_wait().ok()));
-                    match wait_res {
-                        Some(Some(status)) => {
-                            if !exited_mon.swap(true, Ordering::SeqCst) {
-                                let delta = tail_mon.snapshot_since(last_healthy_offset);
-                                let detail = if delta.is_empty() {
-                                    tail_mon.snapshot()
-                                } else {
-                                    delta
-                                };
-                                if is_oom_exit(status, &detail) {
-                                    let _ = tx_mon.send(EngineEvent::Oom { detail });
-                                } else {
-                                    let _ = tx_mon.send(EngineEvent::Crashed {
-                                        code: status.code(),
-                                        stderr_tail: detail,
-                                    });
-                                }
-                            }
-                            break;
-                        }
-                        Some(None) => {
-                            if !hung_emitted {
-                                hung_emitted = true;
-                                let _ = tx_mon.send(EngineEvent::Hung);
+                let wait_res = child_mon
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|m| m.child.try_wait().ok()));
+                match wait_res {
+                    Some(Some(status)) => {
+                        if !exited_mon.swap(true, Ordering::SeqCst) {
+                            // Give pipe-drain threads a brief window to capture final stderr lines.
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            let delta = tail_mon.snapshot_since(last_healthy_offset);
+                            let detail = if delta.is_empty() {
+                                tail_mon.snapshot()
+                            } else {
+                                delta
+                            };
+                            if is_oom_exit(status, &detail) {
+                                let _ = tx_mon.send(EngineEvent::Oom { detail });
+                            } else {
+                                let _ = tx_mon.send(EngineEvent::Crashed {
+                                    code: status.code(),
+                                    stderr_tail: detail,
+                                });
                             }
                         }
-                        None => break,
+                        break;
                     }
+                    Some(None) => {
+                        if consecutive_failures >= 3 && !hung_emitted {
+                            hung_emitted = true;
+                            let _ = tx_mon.send(EngineEvent::Hung);
+                        }
+                    }
+                    None => break,
                 }
             }
         });

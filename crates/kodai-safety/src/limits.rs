@@ -287,13 +287,17 @@ impl KillSwitch {
     /// Handle an interrupt signal (1st = graceful cancel, 2nd = force-kill).
     /// Returns the saturated press count (never wraps past `u8::MAX`).
     pub fn trigger_interrupt(&self) -> u8 {
-        let count = self
-            .presses
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                Some(prev.saturating_add(1))
-            })
-            .map(|prev| prev.saturating_add(1))
-            .unwrap_or(u8::MAX);
+        let mut prev = self.presses.load(Ordering::SeqCst);
+        let count = loop {
+            let next = prev.saturating_add(1);
+            match self
+                .presses
+                .compare_exchange(prev, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break next,
+                Err(actual) => prev = actual,
+            }
+        };
         self.token.cancel();
         if count >= 2 {
             self.force_killed.store(true, Ordering::SeqCst);

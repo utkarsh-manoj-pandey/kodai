@@ -5,8 +5,8 @@
 
 ## Executive Summary
 
-- **Last Checked:** 2026-12-31 18:39 UTC
-- **Git Branch / Commit:** `main` @ `fd352d5` (uncommitted changes: 113)
+- **Last Checked:** 2027-01-02 13:45 UTC
+- **Git Branch / Commit:** `main` @ `6a080ba` (uncommitted changes: 7)
 - **Current Milestone:** M06 (ready to start; M05 DONE with gaps)
 - **Milestones Completed:** 6 / 14 (0 full, 6 with gaps)
 - **Kodai Originals Completed:** 2 / 26
@@ -84,6 +84,7 @@
 
 | Timestamp | Commit | Milestone | Update Summary |
 |---|---|---|---|
+| 2027-01-02 13:45 UTC | `6a080ba` | M06 (ready to start; M05 DONE with gaps) | Fix CI lint deprecation, Windows supervisor crash detection, and untrack __pycache__ |
 | 2026-12-31 18:39 UTC | `fd352d5` | M06 (ready to start; M05 DONE with gaps) | NORMAL UPDATES |
 | 2026-12-31 18:37 UTC | `fd352d5` | M06 (ready to start; M05 DONE with gaps) | Full-repo audit remediation, security/correctness fixes, CI/scripts hardening, and README/docs refresh (ADR-030) |
 | 2026-12-30 17:52 UTC | `12cef7d` | M06 (ready to start; M05 DONE with gaps) | REGULAR UPDATES |
